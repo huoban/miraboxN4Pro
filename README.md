@@ -49,7 +49,7 @@ d:\Ai\N4PRO
 |---|---|---|---|---|---|---|
 | 1 | 控制台/静默启动 | 默认保留控制台；`-serve` 调用 FreeConsole 脱离控制台，仅写日志 | 日常启动/后台常驻 | platform | 已上线 | 0.1.0 |
 | 2 | 只读配置加载 | 输入 ini 路径，输出设备、序列号、场景路径、亮度、触摸模式；不写回 | 启动 | config | 已上线 | 0.1.0 |
-| 3 | 场景/页面解析 | 输入 manifest.json，输出 Actions、Pages、touchbar、图片路径 | 启动/切页/切场景 | config | 已上线 | 0.1.0 |
+| 3 | 场景/页面解析 | 输入 manifest.json，输出 Actions、Pages、touchbar、图片路径；字段类型与结构容错（见 §3.3.1） | 启动/切页/切场景 | config | 已上线 | 0.1.0 |
 | 4 | HID 设备打开 | 按 VID/PID/usage 枚举并打开厂商集合，输出 1025B 帧、输入 512B | 启动 | platform/device | 已上线 | 0.1.0 |
 | 5 | HID 帧协议 | 构造 DIS/LIG/LBLIG/QUCMD/BGCLE/BGPIC/BAT/CLE/SETLB/STP/CONNECT | 刷屏/握手 | device | 已上线 | 0.1.0 |
 | 6 | 按键渲染 | 112×112 黑底+图标+文字，旋转 180°，PNG 编码 | 整页刷新/按键状态 | render | 已上线 | 0.1.0 |
@@ -81,6 +81,7 @@ d:\Ai\N4PRO
 | 32 | 系统托盘 | 启动隐藏到托盘、最小化进托盘、双击恢复、右键显示/退出 | 运行期 | platform | 已上线 | 0.5.0 |
 | 33 | 软件图标 | 官方 ICO 多尺寸嵌入 exe，托盘与资源管理器显示 | 安装/运行 | build.rs | 已上线 | 0.5.0 |
 | 34 | 启动提示 | 版本行、服务版参数说明、项目地址、设备信息 | 启动 | main | 已上线 | 0.5.0 |
+| 35 | 场景解读容错 | BOM 剥离、Actions/Pages 数组兼容、数字/布尔字符串解析、`Settings.title`+`titleParameters` 覆盖、`Controller`/`Controllers` 双写法、`Information` 不触发、动作级 `Icon` 回退 | 读取官方/导出场景 | config | 已上线 | 1.0.9 |
 
 ---
 
@@ -146,9 +147,9 @@ d:\Ai\N4PRO
 
 ### 类名称：ActionDef / StateDef
 - 所属文件：`n4pro-core/src/config/manifest.rs`
-- 核心功能：描述一个动作及其多状态外观（图片、标题、字体、颜色、对齐）。
-- 核心属性：`uuid`、`name`、`controller`、`settings: Value`、`states: Vec<StateDef>`、`state_index`、`action_id`（实例 ID）、`children: Vec<ActionDef>`（多动作子动作）
-- 核心方法：`state() -> StateDef`、`parse_action(&Value)`、`parse_state(&Value)`
+- 核心功能：描述一个动作及其多状态外观（图片、标题、字体、颜色、对齐），并承载官方属性检查器保存的标题覆盖。
+- 核心属性：`uuid`、`name`、`controller`（实例单值）、`controllers: Vec<String>`（清单数组）、`icon`（状态缺图时回退）、`settings: Value`、`states: Vec<StateDef>`、`state_index`、`action_id`（实例 ID）、`title_override`（`Settings.title`）、`children: Vec<ActionDef>`（多动作子动作）
+- 核心方法：`state() -> StateDef`、`state_at(idx) -> StateDef`（应用 `title_override`）、`is_information() -> bool`、`parse_action(&Value)`、`parse_state(&Value, &StateDef)`
 - 标准用法示例：
   ```rust
   let def = parse_action(&json);
@@ -156,7 +157,7 @@ d:\Ai\N4PRO
   for child in &def.children { /* 多动作子项，含 Settings.delay */ }
   ```
 - 依赖关系：serde_json
-- 迭代记录：0.1.0 新建；0.4.0 增加 action_id 与多动作 children 解析
+- 迭代记录：0.1.0 新建；0.4.0 增加 action_id 与多动作 children 解析；1.0.9 增加 controllers/icon/title_override、`state_at`、`is_information` 与宽松字段解析
 
 ### 类名称：Scene
 - 所属文件：`n4pro-core/src/config/manifest.rs`
@@ -168,7 +169,28 @@ d:\Ai\N4PRO
   let scene = load_scene(profile_dir)?;
   ```
 - 依赖关系：serde_json
-- 迭代记录：0.1.0 新建
+- 迭代记录：0.1.0 新建；1.0.9 改为逐字段宽松解析（强类型失败不再导致整场景加载失败）
+
+### 3.3.1 场景配置解读规则（对齐官方文档）
+
+> 依据：Stream Dock 官方文档 [场景配置](https://creator.key123.vip/stream-dock/scene/scene.html)、
+> [图标包](https://creator.key123.vip/stream-dock/icon-pack/overview.html) 与
+> [插件 SDK 清单/事件](https://wiki.mirabox.net/wiki/wiki-e7gidk72/page/page-05c5dc9d-6191-4fc2-bd29-0197042909d8?lang=zh-cn)。
+> 官方未公开场景文件格式，下列规则由 SDK 字段定义 + 本机 53 份真实场景核对得出。
+
+| 项目 | 解读规则 |
+|---|---|
+| 文件位置 | `<场景>.sdProfile/manifest.json`；页目录 `<场景>.sdProfile/profiles/<页>/manifest.json`；读取前剥离 UTF-8 BOM |
+| Actions 键 | 标准 `{"列,行": 动作}`。行 0 = 旋钮区（`Controller=Knob`，`0,0`~`3,0`）；行 1/2 = 两排共 10 个按键；兼容数组写法（按 5 列换算坐标） |
+| Pages | `{"Current": "<页>", "Pages": ["<页>"]}`；兼容纯数组；`Current` 与场景目录同名时表示根页 |
+| 动作字段 | `UUID`、`Name`、`ActionID`、`Controller`（单值优先）、`Controllers`（数组）、`Settings`、`States`、`Actions`（多动作子项）、`Icon` |
+| 状态字段 | `Image`、`Title`、`ShowTitle`、`TitleColor`、`TitleAlignment`（`top`/`middle`/`bottom`/`center`）、`FontFamily`、`FontStyle`（含 `Bold`）、`FontSize`、`FontUnderline` |
+| 标题优先级 | `Settings.title`（属性检查器保存的用户标题）> `Settings.titleParameters`（字体/字号/颜色/对齐/是否显示）> 内置默认值；`States[]` 中显式存在的字段优先于 `titleParameters` |
+| 类型容错 | 数字与布尔允许字符串写法（`"11"`、`"20.6"`、`"true"`、`"1"`）；颜色支持 `#RRGGBB` 与 Qt 的 `#AARRGGBB` |
+| 控制器 | `Information` 仅展示，按键不触发动作；`Knob` 走旋钮区（`x,0`）；`Card`/`SecondaryScreen` 本机无对应硬件，按普通按键处理 |
+| 图标解析 | 支持 png/jpg/jpeg/gif/webp；依次尝试 `<页目录>`、`Images\` 子目录、插件 `Images\`；省略扩展名按序补全；`States[].Image` 为空时回退动作级 `Icon`；SVG 暂不支持（官方图标包允许 svg） |
+| 触摸条 | 根配置 `touchbar` 伪动作：`Settings.widgetCurrX` 恢复滚动位置，`Actions[]` 为条目列表；子页不含 `touchbar` |
+| 自检 | `cargo test -- --ignored 真实场景全量解读自检`（需设置 `N4PRO_PROFILE_ROOT` 指向官方 `profiles` 目录） |
 
 ### 类名称：ImageCache
 - 所属文件：`n4pro-core/src/render/cache.rs`
@@ -948,5 +970,30 @@ for child in children {
   2. 修改：还原 `SETLB` 为空帧（去掉 0.6.4 起引入的四组 RGB 颜色参数）。官方抓包实测 `SETLB` 参数恒为全 0，主机并不通过 `SETLB` 下发旋钮颜色；旋钮 RGB 灯效由设备固件自行维持（如渐变等效果）。此前把旋钮标题色当灯效下发，导致旋钮 1/3/4 同色、旋钮 2 异色且无法使用硬件渐变灯效
   3. 删除：`App::knob_colors` 及 `protocol::setlb(colors)` 的颜色写入逻辑、对应「四组 RGB」单元测试
   4. 兼容说明：与 v0.6.3 行为一致（空 `SETLB`）；`SETLB` 仍按刷新时序发送（仅作标签层提交）；按键槽位映射、触摸条命中、其它动作与渲染逻辑均未改动
+
+---
+
+### 版本号：1.0.9
+- 编译时间：2026-12-02
+- 环境配置：`D:\Ai\CodeBuddy\N4-pro\n4pro-core`（`cargo test` / `cargo build --release`）
+- 编译结果：编译成功；单元测试 27/27 通过（新增 5 项场景解读用例，含 1 项 `#[ignore]` 真实场景自检）
+- 本次版本变更概要：
+  1. 新增：
+     - manifest 解析容错：剥离 UTF-8 BOM；`Actions` 支持坐标映射与数组两种写法；`Pages` 支持 `{Current,Pages}` 与纯数组
+     - 宽松类型解析：`FontSize`/`State`/`widgetCurrX` 兼容字符串数字，`ShowTitle`/`FontUnderline` 兼容 `"true"`/`"1"`
+     - 标题覆盖链：`Settings.title`（用户标题）> `Settings.titleParameters`（字体/字号/颜色/对齐/显示）> `States[]` 显式字段
+     - `Controller`（实例单值）与 `Controllers`（清单数组）双写法；`Information` 控制器只展示、按键不触发
+     - `States[].Image` 为空时回退动作级 `Icon`；图标解码新增 webp
+     - 按键与旋钮的初始显示状态改用配置中的 `State`（多状态键的持久化状态），按下时预览下一状态
+     - `--ignored` 真实场景自检：`N4PRO_PROFILE_ROOT` 指向官方 `profiles` 目录即可全量校验
+  2. 修改：
+     - `load_scene` / `load_page_actions` 由强类型 serde 反序列化改为逐字段宽松解析，单个字段类型异常不再导致整个场景加载失败
+     - `Scene.name` 缺失时回退为场景目录名
+     - 按键/旋钮/触摸条渲染统一改用 `ActionDef::state_at()`，确保标题覆盖生效
+  3. 删除：`RawManifest` / `RawPages` 强类型结构
+  4. 兼容说明：
+     - 协议帧、按键槽位映射、渲染尺寸、图片编码均未改动
+     - 本机实测 53 份官方场景、145 个动作全部解析成功；恢复 5 个仅存于 `Settings.title` 的标题、4 处字符串字号、8 处仅存于 `titleParameters` 的标题颜色
+     - 新增 `webp` 解码特性，其余解码行为不变；SVG 仍不支持（官方图标包允许 svg）
 
 ---

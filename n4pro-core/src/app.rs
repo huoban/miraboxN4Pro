@@ -611,26 +611,43 @@ impl App {
     fn knob_png(&mut self, id: u8) -> Result<Vec<u8>, String> {
         let pos = format!("{},0", id.saturating_sub(1));
         let page_number = (self.page_idx + 1).min(10) as u8;
-        let sig = format!("{}|knob|{}|{}", self.page_dir.display(), pos, page_number);
+        // 官方以配置中的 State 作为当前显示状态
+        let state_idx = self
+            .actions
+            .get(&pos)
+            .map(|a| a.state_index)
+            .unwrap_or(0);
+        let sig = format!(
+            "{}|knob|{}|{}|{}",
+            self.page_dir.display(),
+            pos,
+            page_number,
+            state_idx
+        );
         if let Some(v) = self.cache.get(&sig) {
             return Ok(v);
         }
         let action = self.actions.get(&pos).cloned();
-        let png = render_knob(action.as_ref(), &self.page_dir, 0, page_number)?;
+        let png = render_knob(action.as_ref(), &self.page_dir, state_idx, page_number)?;
         Ok(self.cache.put(sig, png))
     }
 
     fn key_png(&mut self, pos: &str, key: u8) -> Result<Vec<u8>, String> {
-        let state_idx = if key > 0 && self.key_down[key as usize] && self.actions.get(pos).map(|a| a.states.len() > 1).unwrap_or(false) {
-            1
+        // 官方以配置中的 State 作为当前显示状态；按下时预览下一状态（多状态键）
+        let action = self.actions.get(pos).cloned();
+        let (base, len) = action
+            .as_ref()
+            .map(|a| (a.state_index, a.states.len()))
+            .unwrap_or((0, 0));
+        let state_idx = if key > 0 && self.key_down[key as usize] && len > 1 {
+            (base + 1).min(len - 1)
         } else {
-            0
+            base.min(len.saturating_sub(1))
         };
         let sig = format!("{}|{}|{}", self.page_dir.display(), pos, state_idx);
         if let Some(v) = self.cache.get(&sig) {
             return Ok(v);
         }
-        let action = self.actions.get(pos).cloned();
         let png = render_key(action.as_ref(), &self.page_dir, state_idx)?;
         Ok(self.cache.put(sig, png))
     }
@@ -761,6 +778,11 @@ impl App {
         }
         if down {
             if let Some(def) = self.actions.get(&pos).cloned() {
+                // Information 控制器只做展示（官方不下发按键/触摸事件）
+                if def.is_information() {
+                    crate::log_info!("按键 {}（配置 {}）为 Information 动作，忽略触发", index, pos);
+                    return;
+                }
                 let action_key = if def.action_id.is_empty() {
                     def.uuid.clone()
                 } else {

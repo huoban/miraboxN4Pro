@@ -18,7 +18,7 @@ pub fn plugins_dir() -> PathBuf {
 
 fn has_image_ext(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif"]
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"]
         .iter()
         .any(|e| lower.ends_with(e))
 }
@@ -28,7 +28,7 @@ fn with_exts(path: PathBuf) -> Vec<PathBuf> {
     if has_image_ext(&path.to_string_lossy()) {
         return vec![path];
     }
-    ["", ".png", ".jpg", ".jpeg", ".gif"]
+    ["", ".png", ".jpg", ".jpeg", ".gif", ".webp"]
         .iter()
         .map(|ext| {
             let mut raw = path.clone().into_os_string();
@@ -152,10 +152,12 @@ pub fn render_key(action: Option<&ActionDef>, base_dir: &Path, state_idx: usize)
     let mut canvas = Canvas::new_black(KEY_SIZE, KEY_SIZE);
     if let Some(def) = action {
         if !def.states.is_empty() {
-            let state = &def.states[state_idx.min(def.states.len() - 1)];
+            let state = def.state_at(state_idx);
+            // States[].Image 为空时回退动作级 Icon（官方清单默认图标）
             if let Some(img) = state
                 .image
                 .as_deref()
+                .or(def.icon.as_deref())
                 .and_then(|s| load_icon_ex(base_dir, s, Some(&def.uuid), false))
             {
                 canvas.draw_fit(&img, 0, 0, KEY_SIZE, KEY_SIZE);

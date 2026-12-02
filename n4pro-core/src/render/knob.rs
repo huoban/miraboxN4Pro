@@ -78,8 +78,8 @@ pub fn render_knob(
     let mut canvas = Canvas::new_black(KNOB_WIDTH, KNOB_HEIGHT);
     if let Some(def) = action {
         if !def.states.is_empty() {
-            let state = &def.states[state_idx.min(def.states.len() - 1)];
-            // 顺序：模板内自定义图 → 官方旋钮专用内置图 → 插件目录通用回退
+            let state = def.state_at(state_idx);
+            // 顺序：模板内自定义图 → 官方旋钮专用内置图 → 插件目录通用回退 → 动作默认图标
             let image = state
                 .image
                 .as_deref()
@@ -88,6 +88,11 @@ pub fn render_knob(
                 .or_else(|| {
                     state
                         .image
+                        .as_deref()
+                        .and_then(|s| load_icon_ex(base_dir, s, Some(&def.uuid), true))
+                })
+                .or_else(|| {
+                    def.icon
                         .as_deref()
                         .and_then(|s| load_icon_ex(base_dir, s, Some(&def.uuid), true))
                 });
