@@ -5,10 +5,14 @@ use crate::device::HidDevice;
 use crate::platform::win::*;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 
 static ARRIVED: AtomicBool = AtomicBool::new(false);
 static CLASS_ONCE: Once = Once::new();
+
+/// 窗口类名：RegisterClassW 会保存该字符串指针，窗口类在进程存续期间一直有效，
+/// 因此必须用静态存储；用局部 Vec 会导致重连时读取已释放内存
+static CLASS_NAME: OnceLock<Vec<u16>> = OnceLock::new();
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     if msg == WM_DEVICECHANGE && w == DBT_DEVICEARRIVAL {
@@ -22,7 +26,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
 /// `stop` 置位时立即返回（供托盘/系统退出打断等待）
 pub fn wait_for_device(stop: &AtomicBool) {
     unsafe {
-        let class_name = to_wide("N4ProDeviceWatch");
+        let class_name = CLASS_NAME.get_or_init(|| to_wide("N4ProDeviceWatch"));
         let instance = GetModuleHandleW(std::ptr::null());
         CLASS_ONCE.call_once(|| {
             let wc = WNDCLASSW {

@@ -2,6 +2,7 @@
 
 use crate::actions::{self, Effect, Trigger};
 use crate::config::{self, ActionDef, Scene};
+use crate::debounce::{Debouncer, Source};
 use crate::device::{input::InputEvent, protocol, HidDevice};
 use crate::render::key::{render_key, render_label};
 use crate::render::knob::render_knob;
@@ -11,8 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -58,14 +59,14 @@ pub fn send_exit_frame_from_handler() {
     let dev = EXIT_DEV.lock().ok().and_then(|guard| guard.clone());
     if let Some(dev) = dev {
         EXITING.store(true, Ordering::Relaxed);
-        // 等待当前帧写完，避免中断图像传输
-        std::thread::sleep(Duration::from_millis(100));
+        // write_frame 内部持有 write_lock，保证单帧不交错
         match dev.write_frame(&protocol::exit_frames()) {
             Ok(()) => crate::log_info!("已发送退出信号（CLE+DC）"),
             Err(e) => crate::log_warn!("退出信号发送失败：{}", e),
         }
-        // 给设备固件留出处理时间
-        std::thread::sleep(Duration::from_millis(50));
+        // 必须保留：write_lock 只保证帧不交错，不保证固件已处理完 CLE+DC。
+        // 缺少此等待时进程会立即退出，设备端收不到结束信号，导致设备不断开
+        std::thread::sleep(Duration::from_millis(120));
     }
 }
 
@@ -86,13 +87,30 @@ fn write_frames(dev: &HidDevice, frames: &[Vec<u8>]) {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }
-        let tag = if frame.len() >= 9 { &frame[6..9] } else { &frame[..0] };
+        let tag = if frame.len() >= 9 {
+            &frame[6..9]
+        } else {
+            &frame[..0]
+        };
         if tag == b"BAT" {
             std::thread::sleep(Duration::from_millis(10));
         } else if tag == b"STP" || tag == b"CONNECT" {
             std::thread::sleep(Duration::from_millis(30));
         }
     }
+}
+
+/// 运行选项：把命令行开关收敛为一个结构体，避免长参数列表
+#[derive(Default, Clone, Copy)]
+pub struct Options {
+    pub dry_run: bool,
+    pub dump_frames: bool,
+    pub no_device: bool,
+    pub once: bool,
+    pub probe: bool,
+    pub log_input: bool,
+    pub slot_test: bool,
+    pub no_bgpic: bool,
 }
 
 pub struct App {
@@ -136,30 +154,20 @@ pub struct App {
     running: Arc<Mutex<HashSet<String>>>,
     /// 页面代次：切页/切场景时递增，用于丢弃迟到的动作效果
     page_generation: u64,
+    /// 点击防抖：图像槽位按键与 Control Bar 点击在窗口内只响应一次
+    debouncer: Debouncer,
+    /// 读线程句柄：会话结束时等待其退出，确保设备句柄释放后再重连
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl App {
-    pub fn new(
-        cfg: config::AppConfig,
-        dry_run: bool,
-        dump_frames: bool,
-        no_device: bool,
-        once: bool,
-        probe: bool,
-        log_input: bool,
-        slot_test: bool,
-        no_bgpic: bool,
-    ) -> Result<Self, String> {
+    pub fn new(cfg: config::AppConfig, opts: Options) -> Result<Self, String> {
         let scene = config::load_scene(&cfg.profile_dir)?;
         let knob_mode = cfg.knob_mode;
-        let dump = if dump_frames {
+        let dump = if opts.dump_frames {
             let path = crate::platform::win::exe_dir().join("frames_dump.txt");
             crate::log_info!("帧转储文件：{}", path.display());
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .ok()
+            OpenOptions::new().create(true).append(true).open(path).ok()
         } else {
             None
         };
@@ -175,11 +183,11 @@ impl App {
             knob_mode,
             scroll: 0,
             scroll_start: 0,
-            no_bgpic,
+            no_bgpic: opts.no_bgpic,
             sleeping: false,
             tx: None,
             dump,
-            dry_run,
+            dry_run: opts.dry_run,
             key_down: [false; 11],
             touch_active: false,
             touch_start: None,
@@ -187,16 +195,18 @@ impl App {
             touch_down: None,
             bar_tap_seen: false,
             last_bar_render: Instant::now(),
-            no_device,
-            once,
-            probe,
-            log_input,
-            slot_test,
+            no_device: opts.no_device,
+            once: opts.once,
+            probe: opts.probe,
+            log_input: opts.log_input,
+            slot_test: opts.slot_test,
             pool: crate::pool::ActionPool::new(15, 3),
             effect_tx,
             effect_rx,
             running: Arc::new(Mutex::new(HashSet::new())),
             page_generation: 0,
+            debouncer: Debouncer::new(),
+            reader: None,
         };
         app.resolve_current_page();
         app.load_current_page();
@@ -230,9 +240,16 @@ impl App {
     fn load_current_page(&mut self) {
         // 页面内容变化即递增代次：迟到的动作效果与服务中的旧渲染结果都会被丢弃
         self.page_generation += 1;
+        // 页面已变，清空防抖记录，避免新页面的同名槽位被上一页的记录抑制
+        self.debouncer.clear();
         self.actions.clear();
         self.cache.clear();
-        let page_name = self.scene.pages.get(self.page_idx).cloned().unwrap_or_default();
+        let page_name = self
+            .scene
+            .pages
+            .get(self.page_idx)
+            .cloned()
+            .unwrap_or_default();
         let scene_name = self
             .scene
             .dir
@@ -257,7 +274,11 @@ impl App {
                 }
             }
         }
-        crate::log_info!("当前页目录：{}，动作数：{}", self.page_dir.display(), self.actions.len());
+        crate::log_info!(
+            "当前页目录：{}，动作数：{}",
+            self.page_dir.display(),
+            self.actions.len()
+        );
     }
 
     pub fn run(&mut self) {
@@ -342,16 +363,21 @@ impl App {
         });
 
         let dev_reader = Arc::clone(&dev);
-        std::thread::spawn(move || {
+        let reader_handle = std::thread::spawn(move || {
             let mut buf = vec![0u8; input_len];
             loop {
-                match dev_reader.read_report(&mut buf) {
-                    Ok(n) if n > 0 => {
+                if !SESSION_RUNNING.load(Ordering::SeqCst) {
+                    break;
+                }
+                match dev_reader.read_report(&mut buf, &SESSION_RUNNING) {
+                    Ok(Some(n)) if n > 0 => {
                         if read_tx.send(buf[..n].to_vec()).is_err() {
                             break;
                         }
                     }
-                    Ok(_) => {}
+                    Ok(Some(_)) => {}
+                    // 会话结束：读已取消，线程退出并释放设备句柄
+                    Ok(None) => break,
                     Err(e) => {
                         crate::log_error!("读取失败：{}", e);
                         // 空帧作为断开标记，通知主循环结束本次会话
@@ -362,15 +388,14 @@ impl App {
             }
         });
 
+        self.reader = Some(reader_handle);
+
         // 等待设备就绪后再发命令
         std::thread::sleep(Duration::from_millis(300));
 
         if self.probe {
             crate::log_info!("--probe：仅发送 DIS + LIG 后退出");
-            self.emit(vec![
-                protocol::dis(),
-                protocol::lig(self.cfg.brightness),
-            ]);
+            self.emit(vec![protocol::dis(), protocol::lig(self.cfg.brightness)]);
             std::thread::sleep(Duration::from_millis(600));
             send_exit_frame_from_handler();
             self.end_session();
@@ -378,10 +403,7 @@ impl App {
         }
 
         // 初始化命令（与已验证可行的最小序列一致）
-        self.emit(vec![
-            protocol::dis(),
-            protocol::lig(self.cfg.brightness),
-        ]);
+        self.emit(vec![protocol::dis(), protocol::lig(self.cfg.brightness)]);
 
         // 2 秒心跳，避免固件超时断链；会话结束后自动退出
         if let Some(tx) = self.tx.clone() {
@@ -494,6 +516,11 @@ impl App {
         if let Ok(mut guard) = EXIT_DEV.lock() {
             *guard = None;
         }
+        // 等待读线程退出：它持有 Arc<HidDevice>，退出后句柄才真正关闭。
+        // 不等待会导致重连时旧句柄未释放，新会话打开设备失败
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
         // 等待写线程处理完当前帧并退出
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -509,10 +536,13 @@ impl App {
     }
 
     fn emit_msg(&mut self, msg: WriteMsg) {
-        let frames = match &msg {
-            WriteMsg::Frames(f) | WriteMsg::Refresh(f) => f,
+        let count = match &msg {
+            WriteMsg::Frames(f) | WriteMsg::Refresh(f) => f.len(),
         };
         if let Some(file) = self.dump.as_mut() {
+            let frames = match &msg {
+                WriteMsg::Frames(f) | WriteMsg::Refresh(f) => f,
+            };
             for frame in frames {
                 let hex: String = frame.iter().map(|b| format!("{:02x}", b)).collect();
                 let _ = writeln!(file, "{}", hex);
@@ -521,7 +551,18 @@ impl App {
         }
         if let Some(tx) = &self.tx {
             // 有界队列：满时丢弃（主线程不阻塞），避免设备卡顿时帧无限积压
-            let _ = tx.try_send(msg);
+            if let Err(e) = tx.try_send(msg) {
+                match e {
+                    TrySendError::Full(_) => {
+                        crate::log_warn!("写队列已满，丢弃 {} 帧（设备响应慢或传输中断）", count)
+                    }
+                    TrySendError::Disconnected(_) => {
+                        crate::log_warn!("写线程已退出，丢弃 {} 帧", count)
+                    }
+                }
+            }
+        } else if self.no_device {
+            crate::log_warn!("离线模式（--no-device）：{} 帧未发送", count);
         }
     }
 
@@ -577,7 +618,11 @@ impl App {
         crate::log_info!(
             "整页刷新完成，共 {} 帧（{}）",
             frames.len(),
-            if self.knob_mode { "旋钮模式" } else { "Control Bar" }
+            if self.knob_mode {
+                "旋钮模式"
+            } else {
+                "Control Bar"
+            }
         );
         self.emit_refresh(frames);
     }
@@ -612,11 +657,7 @@ impl App {
         let pos = format!("{},0", id.saturating_sub(1));
         let page_number = (self.page_idx + 1).min(10) as u8;
         // 官方以配置中的 State 作为当前显示状态
-        let state_idx = self
-            .actions
-            .get(&pos)
-            .map(|a| a.state_index)
-            .unwrap_or(0);
+        let state_idx = self.actions.get(&pos).map(|a| a.state_index).unwrap_or(0);
         let sig = format!(
             "{}|knob|{}|{}|{}",
             self.page_dir.display(),
@@ -711,7 +752,11 @@ impl App {
                 self.knob_mode = !control_bar;
                 crate::log_info!(
                     "固件切换模式：{}",
-                    if control_bar { "Control Bar" } else { "旋钮模式" }
+                    if control_bar {
+                        "Control Bar"
+                    } else {
+                        "旋钮模式"
+                    }
                 );
                 self.cache.clear();
                 self.refresh_touchbar();
@@ -744,7 +789,26 @@ impl App {
             code as i32 - 0x40
         };
         if idx < 0 || idx >= count {
-            crate::log_info!("Control Bar 点击越界：code=0x{:02X} x={} idx={}", code, x, idx);
+            crate::log_info!(
+                "Control Bar 点击越界：code=0x{:02X} x={} idx={}",
+                code,
+                x,
+                idx
+            );
+            return;
+        }
+        if self.debouncer.should_ignore(Source::Bar(idx)) {
+            let since = self
+                .debouncer
+                .since_last(Source::Bar(idx))
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            crate::log_info!(
+                "Control Bar 第 {} 项 {} 秒内已响应（距上次 {} ms），忽略本次点击",
+                idx + 1,
+                crate::debounce::DEBOUNCE_WINDOW.as_secs(),
+                since
+            );
             return;
         }
         if let Some(def) = self.scene.touchbar.get(idx as usize).cloned() {
@@ -780,7 +844,27 @@ impl App {
             if let Some(def) = self.actions.get(&pos).cloned() {
                 // Information 控制器只做展示（官方不下发按键/触摸事件）
                 if def.is_information() {
-                    crate::log_info!("按键 {}（配置 {}）为 Information 动作，忽略触发", index, pos);
+                    crate::log_info!(
+                        "按键 {}（配置 {}）为 Information 动作，忽略触发",
+                        index,
+                        pos
+                    );
+                    return;
+                }
+                // 点击防抖：同一槽位在窗口内只响应一次（滑动与旋钮不受影响）
+                if self.debouncer.should_ignore(Source::Key(index)) {
+                    let since = self
+                        .debouncer
+                        .since_last(Source::Key(index))
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    crate::log_info!(
+                        "按键 {}（图像槽位 {}）{} 秒内已响应（距上次 {} ms），忽略本次触发",
+                        index,
+                        key_slot(index),
+                        crate::debounce::DEBOUNCE_WINDOW.as_secs(),
+                        since
+                    );
                     return;
                 }
                 let action_key = if def.action_id.is_empty() {
@@ -902,7 +986,9 @@ impl App {
         if self.knob_mode {
             return;
         }
-        let Some((sx, _)) = self.touch_start else { return };
+        let Some((sx, _)) = self.touch_start else {
+            return;
+        };
         let max = self.max_scroll();
         let offset = (self.scroll_start + (sx - self.touch_last.0)).clamp(0, max);
         if offset != self.scroll {
@@ -926,8 +1012,8 @@ impl App {
         if !self.knob_mode {
             // Control Bar：横滑滚动按钮条，抬手吸附到 152px 网格
             let max = self.max_scroll();
-            let snapped =
-                (((self.scroll as f64) / (BTN_STEP as f64)).round() as i32 * BTN_STEP).clamp(0, max);
+            let snapped = (((self.scroll as f64) / (BTN_STEP as f64)).round() as i32 * BTN_STEP)
+                .clamp(0, max);
             if snapped != self.scroll {
                 self.scroll = snapped;
                 if !self.no_bgpic {
@@ -940,7 +1026,9 @@ impl App {
             return;
         }
 
-        let Some((sx, sy)) = self.touch_start else { return };
+        let Some((sx, sy)) = self.touch_start else {
+            return;
+        };
         let dx = self.touch_last.0 - sx;
         let dy = self.touch_last.1 - sy;
 
@@ -960,7 +1048,9 @@ impl App {
         if self.bar_tap_seen {
             return;
         }
-        let Some((down_x, down_at)) = self.touch_down.take() else { return };
+        let Some((down_x, down_at)) = self.touch_down.take() else {
+            return;
+        };
         let x = self.touch_last.0;
         if x < 0 || down_x < 0 {
             return;
@@ -976,13 +1066,22 @@ impl App {
         if idx < 0 || idx >= count {
             return;
         }
-        if let Some(def) = self.scene.touchbar.get(idx as usize).cloned() {
+        if self.debouncer.should_ignore(Source::Bar(idx)) {
+            let since = self
+                .debouncer
+                .since_last(Source::Bar(idx))
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
             crate::log_info!(
-                "触摸兜底点击：x={} -> 第 {} 项（{}）",
-                x,
+                "触摸兜底点击：第 {} 项 {} 秒内已响应（距上次 {} ms），忽略",
                 idx + 1,
-                def.name
+                crate::debounce::DEBOUNCE_WINDOW.as_secs(),
+                since
             );
+            return;
+        }
+        if let Some(def) = self.scene.touchbar.get(idx as usize).cloned() {
+            crate::log_info!("触摸兜底点击：x={} -> 第 {} 项（{}）", x, idx + 1, def.name);
             let effect = actions::execute(&def, self.dry_run, 0, Trigger::Press);
             self.apply_effect(effect);
         }
@@ -1090,7 +1189,11 @@ impl App {
     /// 设备息屏切换（亮度 0 / 恢复）
     fn toggle_device_sleep(&mut self) {
         self.sleeping = !self.sleeping;
-        let level = if self.sleeping { 0 } else { self.cfg.brightness };
+        let level = if self.sleeping {
+            0
+        } else {
+            self.cfg.brightness
+        };
         self.emit(vec![protocol::lig(level)]);
         crate::log_info!("设备息屏：{}", self.sleeping);
     }
@@ -1204,7 +1307,10 @@ fn resolve_scene_dir(parent: &Path, uuid: &str) -> Option<PathBuf> {
             continue;
         };
         let name = json.get("Name").and_then(|v| v.as_str()).unwrap_or("");
-        let dev = json.get("DeviceUUID").and_then(|v| v.as_str()).unwrap_or("");
+        let dev = json
+            .get("DeviceUUID")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if name.eq_ignore_ascii_case(uuid) || dev.eq_ignore_ascii_case(uuid) {
             return Some(path);
         }

@@ -17,7 +17,8 @@ pub fn http(settings: &Value, dry_run: bool) {
         crate::log_warn!("HTTP 动作缺少 url");
         return;
     }
-    let method = s_str(settings, &["method", "Method", "type"]).unwrap_or_else(|| "GET".to_string());
+    let method =
+        s_str(settings, &["method", "Method", "type"]).unwrap_or_else(|| "GET".to_string());
     let body = s_str(settings, &["body", "data", "Body"]).unwrap_or_default();
     if dry_run {
         crate::log_info!("[试运行] HTTP {} {}", method, url);
@@ -39,7 +40,7 @@ pub fn http(settings: &Value, dry_run: bool) {
 }
 
 fn osc_pad(mut data: Vec<u8>) -> Vec<u8> {
-    while data.len() % 4 != 0 {
+    while !data.len().is_multiple_of(4) {
         data.push(0);
     }
     data
@@ -75,8 +76,8 @@ pub fn build_osc(address: &str, args: &[Value]) -> Vec<u8> {
 
 pub fn osc(settings: &Value, dry_run: bool) {
     let (host, port) = host_port(settings);
-    let address = s_str(settings, &["address", "oscAddress", "path"])
-        .unwrap_or_else(|| "/n4pro".to_string());
+    let address =
+        s_str(settings, &["address", "oscAddress", "path"]).unwrap_or_else(|| "/n4pro".to_string());
     let args: Vec<Value> = settings
         .get("args")
         .and_then(|v| v.as_array())

@@ -7,3 +7,5 @@ n4pro-core/frames_dump.txt
 docs/evidence/
 # 备份包自身
 backups/
+# AI 私有开发文档（仅本地使用，不提交）
+Ai开发文档/

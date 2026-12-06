@@ -26,7 +26,10 @@ pub fn load(profile_override: Option<&Path>) -> Result<AppConfig, String> {
         .unwrap_or("N4Pro")
         .to_string();
     let serial = ini
-        .get("StreamDockCurrentDevice", &format!("{}\\SerialNumber", device))
+        .get(
+            "StreamDockCurrentDevice",
+            &format!("{}\\SerialNumber", device),
+        )
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             ini.get_fuzzy("StreamDockCurrentDevice", "SerialNumber")

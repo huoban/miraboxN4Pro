@@ -100,18 +100,13 @@ unsafe fn pump_logs() {
         return;
     };
     let mut changed = false;
-    loop {
-        match rx.try_recv() {
-            Ok(line) => {
-                let mut guard = lines().lock().unwrap_or_else(|e| e.into_inner());
-                guard.push_back(line);
-                while guard.len() > MAX_LINES {
-                    guard.pop_front();
-                }
-                changed = true;
-            }
-            Err(_) => break,
+    while let Ok(line) = rx.try_recv() {
+        let mut guard = lines().lock().unwrap_or_else(|e| e.into_inner());
+        guard.push_back(line);
+        while guard.len() > MAX_LINES {
+            guard.pop_front();
         }
+        changed = true;
     }
     drop(rx);
     if changed {
@@ -223,6 +218,8 @@ unsafe fn run_window(show_initial: bool) {
     let brush = CreateSolidBrush(0x001E1E1E);
     BG_BRUSH.store(brush, Ordering::Relaxed);
 
+    // 资源 ID 1（MAKEINTRESOURCE 惯用法）：不可用 ptr::dangling 替代，
+    // 后者返回对齐值 2，会导致图标加载失败
     let mut icon = LoadIconW(instance, 1usize as *const u16);
     if icon == 0 {
         icon = LoadIconW(0, 32512usize as *const u16);

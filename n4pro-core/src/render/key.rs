@@ -2,11 +2,14 @@
 
 use crate::config::ActionDef;
 use crate::render::canvas::Canvas;
-use crate::render::text::{draw_text, TextAlign};
+use crate::render::text::{draw_text, TextAlign, TextStyle};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
 pub const KEY_SIZE: u32 = 112;
+
+/// BAT 帧长度字段上限（16 位），超过会被截断导致设备端图像错乱
+pub const BAT_MAX_BYTES: usize = 0xFFFF;
 
 /// 官方插件目录：%ProgramFiles(x86)%\StreamDock\plugins
 pub fn plugins_dir() -> PathBuf {
@@ -98,7 +101,7 @@ pub fn load_icon_ex(
     if knob {
         let base = stem
             .strip_prefix("btn_")
-            .and_then(|s| Some(s.strip_prefix("custom_").unwrap_or(s)))
+            .map(|s| s.strip_prefix("custom_").unwrap_or(s))
             .unwrap_or(&stem)
             .to_string();
         let mut names = vec![
@@ -113,7 +116,10 @@ pub fn load_icon_ex(
         ];
         names.push(format!("{}_N4pro", stem));
         names.push(stem.clone());
-        if let Some(img) = names.into_iter().find_map(|name| try_load(images.join(name))) {
+        if let Some(img) = names
+            .into_iter()
+            .find_map(|name| try_load(images.join(name)))
+        {
             return Some(img);
         }
     }
@@ -135,20 +141,26 @@ pub fn render_label(text: &str, width: u32, height: u32, size: i32) -> Result<Ve
     draw_text(
         &mut canvas,
         text,
-        "Microsoft YaHei",
-        size,
-        true,
-        false,
-        [255, 255, 0],
-        TextAlign::Middle,
-        2,
+        &TextStyle {
+            family: "Microsoft YaHei",
+            size_px: size,
+            bold: true,
+            underline: false,
+            color: [255, 255, 0],
+            align: TextAlign::Middle,
+            padding: 2,
+        },
     );
     canvas.rotate180();
     canvas.encode_png()
 }
 
 /// 渲染单个按键（state_idx 为显示状态）
-pub fn render_key(action: Option<&ActionDef>, base_dir: &Path, state_idx: usize) -> Result<Vec<u8>, String> {
+pub fn render_key(
+    action: Option<&ActionDef>,
+    base_dir: &Path,
+    state_idx: usize,
+) -> Result<Vec<u8>, String> {
     let mut canvas = Canvas::new_black(KEY_SIZE, KEY_SIZE);
     if let Some(def) = action {
         if !def.states.is_empty() {
@@ -167,18 +179,28 @@ pub fn render_key(action: Option<&ActionDef>, base_dir: &Path, state_idx: usize)
                     draw_text(
                         &mut canvas,
                         title,
-                        &state.font_family,
-                        state.font_size,
-                        state.bold,
-                        state.underline,
-                        state.title_color,
-                        TextAlign::parse(&state.alignment),
-                        1,
+                        &TextStyle {
+                            family: &state.font_family,
+                            size_px: state.font_size,
+                            bold: state.bold,
+                            underline: state.underline,
+                            color: state.title_color,
+                            align: TextAlign::parse(&state.alignment),
+                            padding: 1,
+                        },
                     );
                 }
             }
         }
     }
     canvas.rotate180();
-    canvas.encode_png()
+    let png = canvas.encode_png()?;
+    if png.len() > BAT_MAX_BYTES {
+        crate::log_warn!(
+            "按键图像 {} 字节，超过 BAT 帧上限 {}，设备端可能显示异常（建议简化图标或改用纯色背景）",
+            png.len(),
+            BAT_MAX_BYTES
+        );
+    }
+    Ok(png)
 }

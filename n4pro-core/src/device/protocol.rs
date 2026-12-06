@@ -22,11 +22,16 @@ fn header(payload: &mut [u8; PAYLOAD_LEN]) {
 }
 
 /// 退出命令：CRT + CLE + 参数 "DC"（官方 closeHidDevice 关闭前发送）
+/// 统一按 payload 偏移写入，与 cle() 等其他命令保持同一基准
 pub fn exit_frames() -> Vec<u8> {
-    let mut f = command("CLE");
-    f[11] = 0x44;
-    f[12] = 0x43;
-    f
+    let mut payload = [0u8; PAYLOAD_LEN];
+    header(&mut payload);
+    for (i, b) in b"CLE".iter().enumerate() {
+        payload[CMD_OFFSET + i] = *b;
+    }
+    payload[10] = 0x44; // 'D'
+    payload[11] = 0x43; // 'C'
+    frame_from(payload)
 }
 
 fn command(name: &str) -> Vec<u8> {
@@ -160,8 +165,9 @@ pub fn bgpic_frames(png: &[u8], width: u16, height: u16) -> Vec<Vec<u8>> {
 }
 
 /// 按键图像（BAT）：112×112，索引 6..15
+/// 长度字段为 16 位，超过 0xFFFF 时无法表示，调用方需先做体积上限保护
 pub fn bat_frames(png: &[u8], index: u8) -> Vec<Vec<u8>> {
-    let len = (png.len().min(0xFFFF)) as u16;
+    let len = png.len().min(0xFFFF) as u16;
     let mut payload = [0u8; PAYLOAD_LEN];
     header(&mut payload);
     for (i, b) in b"BAT".iter().enumerate() {
@@ -174,7 +180,8 @@ pub fn bat_frames(png: &[u8], index: u8) -> Vec<Vec<u8>> {
     payload[13] = 0;
 
     let mut frames = vec![frame_from(payload)];
-    frames.extend(chunk_frames(png));
+    // 只发送长度字段声明的字节数，避免头部声明与实际数据量不一致导致设备端图像错乱
+    frames.extend(chunk_frames(&png[..len as usize]));
     frames
 }
 
@@ -200,13 +207,23 @@ mod tests {
         assert_eq!(f[12], 0xFF);
     }
 
+    /// 退出帧参数 "DC" 位于 payload[10..11]，即帧内 [11..12]
+    #[test]
+    fn 退出帧参数位置正确() {
+        let f = exit_frames();
+        assert_eq!(&f[6..9], b"CLE");
+        assert_eq!(f[11], 0x44); // 'D'
+        assert_eq!(f[12], 0x43); // 'C'
+    }
+
     #[test]
     fn 触摸条图像分片与长度字段一致() {
         let data = vec![0xABu8; 3000];
         let frames = bgpic_frames(&data, 800, 130);
         // 1 个头帧 + ceil(3000/1024)=3 个数据帧
         assert_eq!(frames.len(), 4);
-        let len = ((frames[0][12] as u32) << 16) | ((frames[0][13] as u32) << 8) | frames[0][14] as u32;
+        let len =
+            ((frames[0][12] as u32) << 16) | ((frames[0][13] as u32) << 8) | frames[0][14] as u32;
         assert_eq!(len, 3000);
         assert_eq!(frames[0][19], 0x03); // 宽 800 高字节
         assert_eq!(frames[0][20], 0x20); // 宽 800 低字节
@@ -230,5 +247,24 @@ mod tests {
         assert_eq!(frames[0][13], 11);
         let len = ((frames[0][11] as usize) << 8) | frames[0][12] as usize;
         assert_eq!(len, 5000);
+    }
+
+    /// 超长 PNG：长度字段与实际分片数据量必须一致（否则设备端图像错乱）
+    #[test]
+    fn 超长按键图像长度与分片一致() {
+        let data = vec![0x22u8; 0xFFFF + 2000];
+        let frames = bat_frames(&data, 6);
+        let declared = ((frames[0][11] as usize) << 8) | frames[0][12] as usize;
+        assert_eq!(declared, 0xFFFF);
+        // 数据帧数 = ceil(0xFFFF / 1024)
+        let data_frames = declared.div_ceil(PAYLOAD_LEN);
+        assert_eq!(frames.len(), 1 + data_frames);
+        // 末帧有效字节数 = 声明长度 - 前面整帧占用
+        let tail = declared - (data_frames - 1) * PAYLOAD_LEN;
+        let last = &frames[data_frames];
+        assert_eq!(
+            &last[1..1 + tail],
+            &data[(data_frames - 1) * PAYLOAD_LEN..declared]
+        );
     }
 }

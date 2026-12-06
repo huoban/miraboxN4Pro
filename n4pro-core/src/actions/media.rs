@@ -17,7 +17,11 @@ pub fn run(settings: &Value, dry_run: bool, volume: bool, trigger: Trigger) {
     // 旋钮旋转：多媒体切上/下一曲，音量加/减
     if let Trigger::Rotate(dir) = trigger {
         let vk = if volume {
-            if dir >= 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }
+            if dir >= 0 {
+                VK_VOLUME_UP
+            } else {
+                VK_VOLUME_DOWN
+            }
         } else if dir >= 0 {
             VK_MEDIA_NEXT
         } else {

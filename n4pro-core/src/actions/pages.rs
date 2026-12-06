@@ -14,7 +14,11 @@ pub fn run(uuid: &str, settings: &Value, trigger: Trigger) -> Effect {
     if uuid.contains("page.change") {
         // 旋钮：顺时针下一页，逆时针上一页
         if let Trigger::Rotate(dir) = trigger {
-            return if dir >= 0 { Effect::NextPage } else { Effect::PrevPage };
+            return if dir >= 0 {
+                Effect::NextPage
+            } else {
+                Effect::PrevPage
+            };
         }
         return Effect::NextPage;
     }

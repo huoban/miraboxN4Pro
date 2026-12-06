@@ -4,7 +4,7 @@
 use crate::config::ActionDef;
 use crate::render::canvas::Canvas;
 use crate::render::key::{load_icon, load_icon_ex, plugins_dir};
-use crate::render::text::{draw_text, TextAlign};
+use crate::render::text::{draw_text, TextAlign, TextStyle};
 use image::RgbaImage;
 use std::path::Path;
 
@@ -113,13 +113,15 @@ pub fn render_knob(
                     draw_text(
                         &mut canvas,
                         text,
-                        &state.font_family,
-                        state.font_size,
-                        state.bold,
-                        state.underline,
-                        state.title_color,
-                        TextAlign::parse(&state.alignment),
-                        2,
+                        &TextStyle {
+                            family: &state.font_family,
+                            size_px: state.font_size,
+                            bold: state.bold,
+                            underline: state.underline,
+                            color: state.title_color,
+                            align: TextAlign::parse(&state.alignment),
+                            padding: 2,
+                        },
                     );
                 }
             }

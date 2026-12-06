@@ -6,19 +6,43 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
-    Key { index: u8, down: bool },
+    Key {
+        index: u8,
+        down: bool,
+    },
     /// 触摸按下（x 为触点横坐标，固件帧缺失坐标时为 -1）
-    TouchDown { x: i32 },
-    TouchMove { x: i32, y: i32 },
+    TouchDown {
+        x: i32,
+    },
+    TouchMove {
+        x: i32,
+        y: i32,
+    },
     /// 触摸抬起（x 为触点横坐标，用于轻点兜底判定）
-    TouchUp { x: i32 },
-    DialRotate { id: u8, dir: i8 },
-    DialPress { id: u8, down: bool },
+    TouchUp {
+        x: i32,
+    },
+    DialRotate {
+        id: u8,
+        dir: i8,
+    },
+    DialPress {
+        id: u8,
+        down: bool,
+    },
     /// 固件切换触摸条模式：true=Control Bar，false=旋钮模式
-    ModeChanged { control_bar: bool },
+    ModeChanged {
+        control_bar: bool,
+    },
     /// Control Bar 点击：code=0x39 返回，0x40~0x43 快捷位；x 为触点横坐标
-    BarTap { code: u8, x: i32 },
-    Unknown { index: u8, state: u8 },
+    BarTap {
+        code: u8,
+        x: i32,
+    },
+    Unknown {
+        index: u8,
+        state: u8,
+    },
 }
 
 fn be16(hi: u8, lo: u8) -> i32 {
@@ -92,10 +116,22 @@ pub fn parse(buf: &[u8]) -> Option<InputEvent> {
                 }
             }
             // 旋钮按下编码（实测/协议文档）：0x37=1、0x35=2、0x33=3、0x36=4
-            0x37 => InputEvent::DialPress { id: 1, down: state == 1 },
-            0x35 => InputEvent::DialPress { id: 2, down: state == 1 },
-            0x33 => InputEvent::DialPress { id: 3, down: state == 1 },
-            0x36 => InputEvent::DialPress { id: 4, down: state == 1 },
+            0x37 => InputEvent::DialPress {
+                id: 1,
+                down: state == 1,
+            },
+            0x35 => InputEvent::DialPress {
+                id: 2,
+                down: state == 1,
+            },
+            0x33 => InputEvent::DialPress {
+                id: 3,
+                down: state == 1,
+            },
+            0x36 => InputEvent::DialPress {
+                id: 4,
+                down: state == 1,
+            },
             _ => InputEvent::Unknown { index, state },
         });
     }
@@ -113,9 +149,21 @@ mod tests {
         buf[..9].copy_from_slice(b"ACK\x00\x00OK\x00\x00");
         buf[9] = 1;
         buf[10] = 1;
-        assert_eq!(parse(&buf), Some(InputEvent::Key { index: 1, down: true }));
+        assert_eq!(
+            parse(&buf),
+            Some(InputEvent::Key {
+                index: 1,
+                down: true
+            })
+        );
         buf[10] = 0;
-        assert_eq!(parse(&buf), Some(InputEvent::Key { index: 1, down: false }));
+        assert_eq!(
+            parse(&buf),
+            Some(InputEvent::Key {
+                index: 1,
+                down: false
+            })
+        );
     }
 
     #[test]
@@ -142,7 +190,10 @@ mod tests {
         buf[13] = 0x3F;
         assert_eq!(
             parse(&buf),
-            Some(InputEvent::TouchMove { x: 0x0115, y: 0x003F })
+            Some(InputEvent::TouchMove {
+                x: 0x0115,
+                y: 0x003F
+            })
         );
     }
 
@@ -156,6 +207,9 @@ mod tests {
         assert_eq!(parse(&buf), Some(InputEvent::DialRotate { id: 2, dir: -1 }));
         buf[9] = 0x37;
         buf[10] = 1;
-        assert_eq!(parse(&buf), Some(InputEvent::DialPress { id: 1, down: true }));
+        assert_eq!(
+            parse(&buf),
+            Some(InputEvent::DialPress { id: 1, down: true })
+        );
     }
 }

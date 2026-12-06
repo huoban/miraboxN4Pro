@@ -94,14 +94,20 @@ pub fn run(settings: &Value, dry_run: bool, trigger: Trigger) {
         if dry_run {
             crate::log_info!(
                 "[试运行] 旋钮移动鼠标 位移=({},{}) 位置=({},{})",
-                dx, dy, nx, ny
+                dx,
+                dy,
+                nx,
+                ny
             );
             return;
         }
         mouse_move_to(nx, ny);
         crate::log_info!(
             "鼠标事件完成：旋钮移动鼠标 位移=({},{}) 位置=({},{})",
-            dx, dy, nx, ny
+            dx,
+            dy,
+            nx,
+            ny
         );
         return;
     }
@@ -120,7 +126,14 @@ pub fn run(settings: &Value, dry_run: bool, trigger: Trigger) {
     if dry_run {
         crate::log_info!(
             "[试运行] 鼠标事件 类型={} 按键={} 坐标=({},{}) 目标=({},{}) 滚轮量={} 修饰={}",
-            event, button, x, y, x_dest, y_dest, amount, modifiers
+            event,
+            button,
+            x,
+            y,
+            x_dest,
+            y_dest,
+            amount,
+            modifiers
         );
         return;
     }
@@ -174,7 +187,11 @@ pub fn run(settings: &Value, dry_run: bool, trigger: Trigger) {
     release_modifiers(modifiers);
     crate::log_info!(
         "鼠标事件完成：类型={} 按键={} 坐标=({},{}) 滚轮量={}",
-        event, button, x, y, amount
+        event,
+        button,
+        x,
+        y,
+        amount
     );
 }
 

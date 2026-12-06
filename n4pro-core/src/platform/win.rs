@@ -2,6 +2,9 @@
 // 说明：全部使用系统 DLL 直接声明，避免引入额外 C 依赖，保证单 exe 可编译。
 
 #![allow(non_snake_case)]
+// Win32 类型名与结构体名必须与 Windows API 保持一致，不做驼峰改写
+#![allow(non_camel_case_types)]
+#![allow(clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -284,7 +287,13 @@ extern "system" {
         h_template_file: HANDLE,
     ) -> HANDLE;
     pub fn ReadFile(h: HANDLE, buf: *mut u8, n: u32, read: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
-    pub fn WriteFile(h: HANDLE, buf: *const u8, n: u32, written: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
+    pub fn WriteFile(
+        h: HANDLE,
+        buf: *const u8,
+        n: u32,
+        written: *mut u32,
+        ov: *mut OVERLAPPED,
+    ) -> BOOL;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn CreateMutexW(attrs: *mut c_void, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn GetLastError() -> u32;
@@ -293,7 +302,12 @@ extern "system" {
     pub fn Sleep(ms: u32);
     pub fn GetModuleFileNameW(h: HANDLE, buf: *mut u16, n: u32) -> u32;
     pub fn GetLocalTime(st: *mut SYSTEMTIME);
-    pub fn CreateEventW(attrs: *mut c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
+    pub fn CreateEventW(
+        attrs: *mut c_void,
+        manual: BOOL,
+        initial: BOOL,
+        name: *const u16,
+    ) -> HANDLE;
     pub fn ResetEvent(h: HANDLE) -> BOOL;
     pub fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
     pub fn GetOverlappedResult(
@@ -423,7 +437,8 @@ pub fn to_wide(s: &str) -> Vec<u16> {
 
 /// 取 exe 所在目录
 pub fn exe_dir() -> PathBuf {
-    let mut buf = vec![0u16; 1024];
+    // 32768 为 Windows 扩展路径上限，避免深层目录下的长路径被截断
+    let mut buf = vec![0u16; 32768];
     let n = unsafe { GetModuleFileNameW(0, buf.as_mut_ptr(), buf.len() as u32) };
     if n == 0 {
         return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -590,11 +605,46 @@ pub fn cursor_pos() -> (i32, i32) {
 /// 鼠标按键：0=左 1=右 2=中 3=侧键1 4=侧键2
 pub fn mouse_button(button: i32, down: bool) {
     let (flag, data) = match button {
-        0 => (if down { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP }, 0),
-        1 => (if down { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_RIGHTUP }, 0),
-        2 => (if down { MOUSEEVENTF_MIDDLEDOWN } else { MOUSEEVENTF_MIDDLEUP }, 0),
-        3 => (if down { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, XBUTTON1),
-        4 => (if down { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, XBUTTON2),
+        0 => (
+            if down {
+                MOUSEEVENTF_LEFTDOWN
+            } else {
+                MOUSEEVENTF_LEFTUP
+            },
+            0,
+        ),
+        1 => (
+            if down {
+                MOUSEEVENTF_RIGHTDOWN
+            } else {
+                MOUSEEVENTF_RIGHTUP
+            },
+            0,
+        ),
+        2 => (
+            if down {
+                MOUSEEVENTF_MIDDLEDOWN
+            } else {
+                MOUSEEVENTF_MIDDLEUP
+            },
+            0,
+        ),
+        3 => (
+            if down {
+                MOUSEEVENTF_XDOWN
+            } else {
+                MOUSEEVENTF_XUP
+            },
+            XBUTTON1,
+        ),
+        4 => (
+            if down {
+                MOUSEEVENTF_XDOWN
+            } else {
+                MOUSEEVENTF_XUP
+            },
+            XBUTTON2,
+        ),
         _ => return,
     };
     let input = INPUT {
@@ -624,7 +674,11 @@ pub fn mouse_wheel(amount: i32, horizontal: bool) {
                 dx: 0,
                 dy: 0,
                 mouse_data: amount as u32,
-                dw_flags: if horizontal { MOUSEEVENTF_HWHEEL } else { MOUSEEVENTF_WHEEL },
+                dw_flags: if horizontal {
+                    MOUSEEVENTF_HWHEEL
+                } else {
+                    MOUSEEVENTF_WHEEL
+                },
                 time: 0,
                 dw_extra_info: 0,
             },

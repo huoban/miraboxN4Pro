@@ -22,36 +22,30 @@ impl TextAlign {
     }
 }
 
+/// 文字样式：把字体相关参数收敛为一个结构体，避免长参数列表
+#[derive(Clone)]
+pub struct TextStyle<'a> {
+    pub family: &'a str,
+    pub size_px: i32,
+    pub bold: bool,
+    pub underline: bool,
+    pub color: [u8; 3],
+    pub align: TextAlign,
+    pub padding: i32,
+}
+
 /// 在画布上绘制一行或多行文字（整幅画布区域）
-pub fn draw_text(
-    canvas: &mut Canvas,
-    text: &str,
-    family: &str,
-    size_px: i32,
-    bold: bool,
-    underline: bool,
-    color: [u8; 3],
-    align: TextAlign,
-    padding: i32,
-) {
+pub fn draw_text(canvas: &mut Canvas, text: &str, style: &TextStyle) {
     let w = canvas.width as i32;
     let h = canvas.height as i32;
-    draw_text_rect(
-        canvas, text, family, size_px, bold, underline, color, align, padding, 0, 0, w, h,
-    );
+    draw_text_rect(canvas, text, style, 0, 0, w, h);
 }
 
 /// 在画布的指定矩形内绘制文字（用于触摸条分区）
 pub fn draw_text_rect(
     canvas: &mut Canvas,
     text: &str,
-    family: &str,
-    size_px: i32,
-    bold: bool,
-    underline: bool,
-    color: [u8; 3],
-    align: TextAlign,
-    padding: i32,
+    style: &TextStyle,
     area_x: i32,
     area_y: i32,
     area_w: i32,
@@ -63,7 +57,7 @@ pub fn draw_text_rect(
     let w = canvas.width as i32;
     let h = canvas.height as i32;
     // 官方 Qt 字号按 pt 计算；实机对比后按一档 10% 回调（20pt ≈ 24px）
-    let scaled = ((size_px as f32) * 1.2).round() as i32;
+    let scaled = ((style.size_px as f32) * 1.2).round() as i32;
     let size = scaled.clamp(8, area_h.max(8));
     unsafe {
         let screen = GetDC(0);
@@ -84,15 +78,19 @@ pub fn draw_text_rect(
         }
         let old = SelectObject(mem, bitmap);
 
-        let face = to_wide(if family.trim().is_empty() { "Microsoft YaHei" } else { family });
+        let face = to_wide(if style.family.trim().is_empty() {
+            "Microsoft YaHei"
+        } else {
+            style.family
+        });
         let font = CreateFontW(
             -size,
             0,
             0,
             0,
-            if bold { 700 } else { 400 },
+            if style.bold { 700 } else { 400 },
             0,
-            if underline { 1 } else { 0 },
+            if style.underline { 1 } else { 0 },
             0,
             DEFAULT_CHARSET,
             0,
@@ -110,22 +108,22 @@ pub fn draw_text_rect(
 
         let wide: Vec<u16> = text.encode_utf16().collect();
         let mut rect = RECT {
-            left: area_x + padding,
+            left: area_x + style.padding,
             top: area_y,
-            right: area_x + area_w - padding,
+            right: area_x + area_w - style.padding,
             bottom: area_y + area_h,
         };
         let mut flags = DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOCLIP;
-        flags |= match align {
+        flags |= match style.align {
             TextAlign::Top => DT_TOP,
             TextAlign::Middle => DT_VCENTER,
             TextAlign::Bottom => DT_BOTTOM,
         };
-        if align == TextAlign::Top {
-            rect.top = area_y + padding;
+        if style.align == TextAlign::Top {
+            rect.top = area_y + style.padding;
         }
-        if align == TextAlign::Bottom {
-            rect.bottom = area_y + area_h - padding;
+        if style.align == TextAlign::Bottom {
+            rect.bottom = area_y + area_h - style.padding;
         }
         DrawTextW(mem, wide.as_ptr(), wide.len() as i32, &mut rect, flags);
 
@@ -139,7 +137,7 @@ pub fn draw_text_rect(
                     canvas.blend_text_pixel(
                         x as i32,
                         y as i32,
-                        [color[0], color[1], color[2], coverage],
+                        [style.color[0], style.color[1], style.color[2], coverage],
                     );
                 }
             }
@@ -167,13 +165,15 @@ mod tests {
         draw_text(
             &mut canvas,
             "待用",
-            "Microsoft YaHei",
-            24,
-            true,
-            false,
-            [0, 0, 0],
-            TextAlign::Middle,
-            2,
+            &TextStyle {
+                family: "Microsoft YaHei",
+                size_px: 24,
+                bold: true,
+                underline: false,
+                color: [0, 0, 0],
+                align: TextAlign::Middle,
+                padding: 2,
+            },
         );
         let dark = canvas
             .data
@@ -190,13 +190,15 @@ mod tests {
         draw_text(
             &mut canvas,
             "AAA",
-            "Microsoft YaHei",
-            24,
-            true,
-            false,
-            [255, 255, 0],
-            TextAlign::Middle,
-            2,
+            &TextStyle {
+                family: "Microsoft YaHei",
+                size_px: 24,
+                bold: true,
+                underline: false,
+                color: [255, 255, 0],
+                align: TextAlign::Middle,
+                padding: 2,
+            },
         );
         let yellow = canvas
             .data

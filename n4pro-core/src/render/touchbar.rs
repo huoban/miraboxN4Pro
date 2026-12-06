@@ -5,7 +5,7 @@
 use crate::config::ActionDef;
 use crate::render::canvas::Canvas;
 use crate::render::key::load_icon;
-use crate::render::text::{draw_text_rect, TextAlign};
+use crate::render::text::{draw_text_rect, TextAlign, TextStyle};
 use std::path::Path;
 
 pub const BAR_WIDTH: u32 = 800;
@@ -50,13 +50,15 @@ pub fn render_control_bar(
                     draw_text_rect(
                         &mut canvas,
                         title,
-                        &state.font_family,
-                        state.font_size.min(18),
-                        state.bold,
-                        state.underline,
-                        state.title_color,
-                        TextAlign::parse(&state.alignment),
-                        2,
+                        &TextStyle {
+                            family: &state.font_family,
+                            size_px: state.font_size.min(18),
+                            bold: state.bold,
+                            underline: state.underline,
+                            color: state.title_color,
+                            align: TextAlign::parse(&state.alignment),
+                            padding: 2,
+                        },
                         x,
                         BTN_Y,
                         BTN_W as i32,
@@ -85,7 +87,9 @@ mod tests {
 
     /// 统计每一列是否存在非黑像素
     fn content_columns(png: &[u8]) -> Vec<bool> {
-        let img = image::load_from_memory(png).expect("PNG 解码失败").to_rgba8();
+        let img = image::load_from_memory(png)
+            .expect("PNG 解码失败")
+            .to_rgba8();
         (0..img.width())
             .map(|x| {
                 (0..img.height()).any(|y| {

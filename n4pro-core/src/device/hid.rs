@@ -5,7 +5,20 @@
 use crate::platform::win::*;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+/// 目标设备的 VID/PID（用于在枚举结果中识别 N4 Pro）
+const N4PRO_VID: u16 = 0x5548;
+const N4PRO_PID: u16 = 0x1008;
+
+/// 判断设备路径是否指向 N4 Pro（VID 0x5548 / PID 0x1008）
+/// 用于过滤枚举日志：系统其他 HID 设备打开失败属正常现象，不应记录
+fn is_n4pro_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains(&format!("vid_{:04x}", N4PRO_VID))
+        && lower.contains(&format!("pid_{:04x}", N4PRO_PID))
+}
 
 pub struct HidDevice {
     handle: HANDLE,
@@ -49,7 +62,9 @@ impl HidDevice {
                     flags: 0,
                     reserved: 0,
                 };
-                if SetupDiEnumDeviceInterfaces(devs, std::ptr::null_mut(), &guid, index, &mut iface) == 0 {
+                if SetupDiEnumDeviceInterfaces(devs, std::ptr::null_mut(), &guid, index, &mut iface)
+                    == 0
+                {
                     break;
                 }
                 index += 1;
@@ -68,7 +83,11 @@ impl HidDevice {
                 }
                 let mut buf = vec![0u8; required as usize];
                 let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-                (*detail).cb_size = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
+                (*detail).cb_size = if cfg!(target_pointer_width = "64") {
+                    8
+                } else {
+                    6
+                };
                 if SetupDiGetDeviceInterfaceDetailW(
                     devs,
                     &mut iface,
@@ -98,12 +117,10 @@ impl HidDevice {
                     0,
                 );
                 if h == INVALID_HANDLE_VALUE {
-                    if !quiet {
-                        crate::log_warn!(
-                            "HID 打开失败：{} 错误码 {}",
-                            path,
-                            GetLastError()
-                        );
+                    // 仅记录目标设备的打开失败：枚举会遍历系统全部 HID 设备，
+                    // 其他设备（键盘/鼠标等）打开失败属正常现象，逐条记录会淹没日志
+                    if !quiet && is_n4pro_path(&path) {
+                        crate::log_warn!("HID 打开失败：{} 错误码 {}", path, GetLastError());
                     }
                     continue;
                 }
@@ -112,8 +129,8 @@ impl HidDevice {
                     ..Default::default()
                 };
                 if HidD_GetAttributes(h, &mut attrs) == 0
-                    || attrs.vendor_id != 0x5548
-                    || attrs.product_id != 0x1008
+                    || attrs.vendor_id != N4PRO_VID
+                    || attrs.product_id != N4PRO_PID
                 {
                     CloseHandle(h);
                     continue;
@@ -140,7 +157,11 @@ impl HidDevice {
                     continue;
                 }
                 let _ = HidD_SetNumInputBuffers(h, 64);
-                found = Some((h, caps.output_report_byte_length, caps.input_report_byte_length));
+                found = Some((
+                    h,
+                    caps.output_report_byte_length,
+                    caps.input_report_byte_length,
+                ));
                 break;
             }
             SetupDiDestroyDeviceInfoList(devs);
@@ -198,19 +219,27 @@ impl HidDevice {
             }
             let mut transferred = 0u32;
             if GetOverlappedResult(self.handle, &mut ov, &mut transferred, 0) == 0 {
-                return Err(format!(
-                    "HID 写入完成失败，错误码 {}",
-                    GetLastError()
-                ));
+                return Err(format!("HID 写入完成失败，错误码 {}", GetLastError()));
             }
             if transferred as usize != frame.len() {
-                return Err(format!("HID 写入不完整：{}/{} 字节", transferred, frame.len()));
+                return Err(format!(
+                    "HID 写入不完整：{}/{} 字节",
+                    transferred,
+                    frame.len()
+                ));
             }
             Ok(())
         }
     }
 
-    pub fn read_report(&self, buf: &mut [u8]) -> Result<usize, String> {
+    /// 读取一帧输入报告；`running` 置位表示会话仍在进行
+    /// 会话结束（running=false）时取消挂起的重叠读并返回 Ok(None)，
+    /// 读线程据此及时退出，避免句柄被无限期占用
+    pub fn read_report(
+        &self,
+        buf: &mut [u8],
+        running: &AtomicBool,
+    ) -> Result<Option<usize>, String> {
         unsafe {
             ResetEvent(self.read_event);
             let mut ov = OVERLAPPED {
@@ -226,21 +255,32 @@ impl HidDevice {
                 &mut ov,
             );
             if ok != 0 {
-                return Ok(read as usize);
+                return Ok(Some(read as usize));
             }
             let err = GetLastError();
             if err != ERROR_IO_PENDING {
                 return Err(format!("HID 读取失败，错误码 {}", err));
             }
-            WaitForSingleObject(self.read_event, INFINITE);
+            // 分段等待：每 100ms 检查一次运行标记，避免 INFINITE 阻塞导致无法退出会话
+            loop {
+                let wait = WaitForSingleObject(self.read_event, 100);
+                if wait == 0 {
+                    break;
+                }
+                if !running.load(Ordering::Relaxed) {
+                    // 取消挂起的重叠读；异步完成时会回写栈上 OVERLAPPED，
+                    // 因此取消后必须等其真正结束才能返回
+                    CancelIo(self.handle);
+                    let mut transferred = 0u32;
+                    GetOverlappedResult(self.handle, &mut ov, &mut transferred, 1);
+                    return Ok(None);
+                }
+            }
             let mut transferred = 0u32;
             if GetOverlappedResult(self.handle, &mut ov, &mut transferred, 0) == 0 {
-                return Err(format!(
-                    "HID 读取完成失败，错误码 {}",
-                    GetLastError()
-                ));
+                return Err(format!("HID 读取完成失败，错误码 {}", GetLastError()));
             }
-            Ok(transferred as usize)
+            Ok(Some(transferred as usize))
         }
     }
 }
@@ -252,5 +292,30 @@ impl Drop for HidDevice {
             CloseHandle(self.write_event);
             CloseHandle(self.handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 仅目标设备路径应记录打开失败，其余 HID 设备静默跳过
+    #[test]
+    fn 识别目标设备路径() {
+        assert!(is_n4pro_path(
+            r"\\?\hid#vid_5548&pid_1008&mi_01&col01#8&25d7dd20&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}\kbd"
+        ));
+        // 大小写不敏感
+        assert!(is_n4pro_path(r"\\?\HID#VID_5548&PID_1008#x"));
+        // 其他设备不应记录
+        assert!(!is_n4pro_path(
+            r"\\?\hid#vid_3151&pid_502f&mi_01&col01#9&148ed9a7&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        ));
+        assert!(!is_n4pro_path(
+            r"\\?\hid#vid_046d&pid_c542&col01#7&29a54486&0&0000#x"
+        ));
+        // VID 匹配但 PID 不符
+        assert!(!is_n4pro_path(r"\\?\hid#vid_5548&pid_1009#x"));
+        assert!(!is_n4pro_path(""));
     }
 }

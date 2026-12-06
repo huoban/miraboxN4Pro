@@ -4,7 +4,7 @@
 
 use crate::actions::{hotkey, s_bool, s_i64, s_str};
 use crate::config::ActionDef;
-use crate::platform::win::{close_app, clipboard_set_text, key_press, run_hidden};
+use crate::platform::win::{clipboard_set_text, close_app, key_press, run_hidden};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -29,7 +29,11 @@ pub fn super_hotkey(settings: &Value, dry_run: bool) {
     let path = s_str(settings, &["path", "command", "cmd", "appPath"]).unwrap_or_default();
     if is_cmd && !path.is_empty() {
         let args = s_str(settings, &["appArguments", "arguments"]).unwrap_or_default();
-        let line = if args.is_empty() { path } else { format!("{} {}", path, args) };
+        let line = if args.is_empty() {
+            path
+        } else {
+            format!("{} {}", path, args)
+        };
         if dry_run {
             crate::log_info!("[试运行] Super Hotkeys 命令：{}", line);
         } else {
@@ -43,7 +47,9 @@ pub fn super_hotkey(settings: &Value, dry_run: bool) {
         crate::log_warn!("Super Hotkeys 缺少有效按键配置");
         return;
     }
-    let times = s_i64(settings, &["executionTimes", "times"]).unwrap_or(1).clamp(1, 20);
+    let times = s_i64(settings, &["executionTimes", "times"])
+        .unwrap_or(1)
+        .clamp(1, 20);
     for _ in 0..times {
         run_hotkey_list(&list, dry_run);
     }
@@ -90,7 +96,14 @@ pub fn hotkey_switch(def: &ActionDef, dry_run: bool) {
 pub fn paste_text(settings: &Value, dry_run: bool, password: bool) {
     let text = s_str(
         settings,
-        &["pastedText", "text", "Text", "password", "Password", "content"],
+        &[
+            "pastedText",
+            "text",
+            "Text",
+            "password",
+            "Password",
+            "content",
+        ],
     )
     .unwrap_or_default();
     if text.is_empty() {

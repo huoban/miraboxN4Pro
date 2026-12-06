@@ -16,9 +16,16 @@ pub fn run(uuid: &str, dry_run: bool, trigger: Trigger) {
     // 媒体/音量旋钮
     if uuid.contains("touchbar.volume") {
         if let Trigger::Rotate(dir) = trigger {
-            let vk = if dir >= 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN };
+            let vk = if dir >= 0 {
+                VK_VOLUME_UP
+            } else {
+                VK_VOLUME_DOWN
+            };
             if dry_run {
-                crate::log_info!("[试运行] 触控条音量旋钮：{}", if dir >= 0 { "增大" } else { "减小" });
+                crate::log_info!(
+                    "[试运行] 触控条音量旋钮：{}",
+                    if dir >= 0 { "增大" } else { "减小" }
+                );
             } else {
                 media_key(vk);
             }
@@ -62,23 +69,22 @@ pub fn run(uuid: &str, dry_run: bool, trigger: Trigger) {
     }
 
     // 系统快捷键
-    let hotkey: Option<(u16, bool, bool, bool, bool)> = if uuid.contains("notificationcenter")
-        || uuid.contains("dndmode")
-    {
-        Some((0x4E, false, false, false, true)) // Win+N
-    } else if uuid.contains("screenshot") {
-        Some((0x53, false, true, false, true)) // Win+Shift+S
-    } else if uuid.contains("inputmethod") {
-        Some((0x20, false, false, false, true)) // Win+Space
-    } else if uuid.contains("showdesktop") || uuid.contains("desktopsaver") {
-        Some((0x44, false, false, false, true)) // Win+D
-    } else if uuid.contains("screenlock") {
-        Some((0x4C, false, false, false, true)) // Win+L
-    } else if uuid.contains("dictation") || uuid.contains("speechrecognition") {
-        Some((0x48, false, false, false, true)) // Win+H
-    } else {
-        None
-    };
+    let hotkey: Option<(u16, bool, bool, bool, bool)> =
+        if uuid.contains("notificationcenter") || uuid.contains("dndmode") {
+            Some((0x4E, false, false, false, true)) // Win+N
+        } else if uuid.contains("screenshot") {
+            Some((0x53, false, true, false, true)) // Win+Shift+S
+        } else if uuid.contains("inputmethod") {
+            Some((0x20, false, false, false, true)) // Win+Space
+        } else if uuid.contains("showdesktop") || uuid.contains("desktopsaver") {
+            Some((0x44, false, false, false, true)) // Win+D
+        } else if uuid.contains("screenlock") {
+            Some((0x4C, false, false, false, true)) // Win+L
+        } else if uuid.contains("dictation") || uuid.contains("speechrecognition") {
+            Some((0x48, false, false, false, true)) // Win+H
+        } else {
+            None
+        };
     if let Some((vk, ctrl, shift, alt, win)) = hotkey {
         if dry_run {
             crate::log_info!("[试运行] 触控条快捷键 VK=0x{:02X}", vk);

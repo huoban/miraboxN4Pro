@@ -17,7 +17,12 @@ impl Canvas {
         for px in data.chunks_exact_mut(4) {
             px[3] = 255;
         }
-        Canvas { width, height, data, clip: None }
+        Canvas {
+            width,
+            height,
+            data,
+            clip: None,
+        }
     }
 
     /// 设置绘制裁剪区（左闭右开），用于滚动条目在安全区内裁切显示
@@ -46,9 +51,9 @@ impl Canvas {
         }
         let idx = ((y as u32 * self.width + x as u32) * 4) as usize;
         let inv = 255 - a;
-        for c in 0..3 {
+        for (c, &channel) in color.iter().take(3).enumerate() {
             self.data[idx + c] =
-                ((color[c] as u32 * a + self.data[idx + c] as u32 * inv) / 255) as u8;
+                ((channel as u32 * a + self.data[idx + c] as u32 * inv) / 255) as u8;
         }
         self.data[idx + 3] = 255;
     }

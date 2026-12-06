@@ -62,7 +62,13 @@ pub fn play(settings: &Value, dry_run: bool) {
     let path = s_str(
         settings,
         &[
-            "path", "audioPath", "soundPath", "filePath", "file", "audioFile", "sound",
+            "path",
+            "audioPath",
+            "soundPath",
+            "filePath",
+            "file",
+            "audioFile",
+            "sound",
         ],
     )
     .unwrap_or_default();
@@ -70,15 +76,22 @@ pub fn play(settings: &Value, dry_run: bool) {
         crate::log_warn!("音频播放动作缺少文件路径");
         return;
     }
-    let volume = s_i64(settings, &["volume", "Volume"]).unwrap_or(100).clamp(0, 100);
+    let volume = s_i64(settings, &["volume", "Volume"])
+        .unwrap_or(100)
+        .clamp(0, 100);
     let fade = s_i64(settings, &["fadeDuration"]).unwrap_or(0).max(0);
     let loop_play = s_bool(settings, &["loop", "Loop"]).unwrap_or(false)
-        || s_i64(settings, &["actionType"]).map(|v| v == 1).unwrap_or(false);
+        || s_i64(settings, &["actionType"])
+            .map(|v| v == 1)
+            .unwrap_or(false);
 
     if dry_run {
         crate::log_info!(
             "[试运行] 播放音频：{} 音量={} 淡入={}ms 循环={}",
-            path, volume, fade, loop_play
+            path,
+            volume,
+            fade,
+            loop_play
         );
         return;
     }

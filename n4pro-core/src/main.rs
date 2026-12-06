@@ -6,6 +6,7 @@
 mod actions;
 mod app;
 mod config;
+mod debounce;
 mod device;
 mod logging;
 mod platform;
@@ -121,7 +122,14 @@ fn main() {
     };
     if let Some(m) = mode {
         cfg.knob_mode = !m.eq_ignore_ascii_case("bar");
-        log_info!("命令行覆盖触摸条模式：{}", if cfg.knob_mode { "旋钮" } else { "Control Bar" });
+        log_info!(
+            "命令行覆盖触摸条模式：{}",
+            if cfg.knob_mode {
+                "旋钮"
+            } else {
+                "Control Bar"
+            }
+        );
     }
     log_info!(
         "设备：{}，序列号：{}，场景：{}",
@@ -133,10 +141,26 @@ fn main() {
         "亮度：{}，旋转：{}，触摸条模式：{}",
         cfg.brightness,
         cfg.rotation,
-        if cfg.knob_mode { "旋钮" } else { "Control Bar" }
+        if cfg.knob_mode {
+            "旋钮"
+        } else {
+            "Control Bar"
+        }
     );
 
-    let mut app = match app::App::new(cfg, dry_run, dump_frames, no_device, once, probe, log_input, slot_test, no_bgpic) {
+    let mut app = match app::App::new(
+        cfg,
+        app::Options {
+            dry_run,
+            dump_frames,
+            no_device,
+            once,
+            probe,
+            log_input,
+            slot_test,
+            no_bgpic,
+        },
+    ) {
         Ok(a) => a,
         Err(e) => {
             log_error!("初始化失败：{}", e);

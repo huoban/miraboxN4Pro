@@ -126,9 +126,16 @@ pub fn entries(settings: &Value) -> Vec<Value> {
         Some(Value::Array(list)) => list.clone(),
         Some(obj @ Value::Object(_)) => vec![obj.clone()],
         _ => {
-            let flat = ["VKeyCode", "VKeyCodes", "KeyCtrl", "KeyShift", "KeyOption", "KeyCmd"]
-                .iter()
-                .any(|k| settings.get(*k).is_some());
+            let flat = [
+                "VKeyCode",
+                "VKeyCodes",
+                "KeyCtrl",
+                "KeyShift",
+                "KeyOption",
+                "KeyCmd",
+            ]
+            .iter()
+            .any(|k| settings.get(*k).is_some());
             if flat {
                 vec![settings.clone()]
             } else {
@@ -145,7 +152,9 @@ pub fn run(settings: &Value, dry_run: bool) {
         return;
     }
     // 普通热键同样支持 executionTimes 重复执行次数（与 Super Hotkeys 一致，上限 20）
-    let times = s_i64(settings, &["executionTimes", "times"]).unwrap_or(1).clamp(1, 20);
+    let times = s_i64(settings, &["executionTimes", "times"])
+        .unwrap_or(1)
+        .clamp(1, 20);
     for _ in 0..times {
         for entry in &list {
             send_entry(entry, dry_run);
@@ -210,5 +219,3 @@ mod tests {
         assert!(m.r_ctrl && m.r_shift && m.r_alt && !m.r_win);
     }
 }
-
-

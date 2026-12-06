@@ -64,11 +64,7 @@ impl ActionDef {
     /// 指定状态的外观：States[idx] + Settings.title / 动作级 Icon 回退
     pub fn state_at(&self, idx: usize) -> StateDef {
         let idx = idx.min(self.states.len().saturating_sub(1));
-        let mut state = self
-            .states
-            .get(idx)
-            .cloned()
-            .unwrap_or_default();
+        let mut state = self.states.get(idx).cloned().unwrap_or_default();
         if let Some(title) = &self.title_override {
             state.title = Some(title.clone());
         }
@@ -99,7 +95,8 @@ pub struct Scene {
 
 /// 读取 JSON：剥掉 UTF-8 BOM（部分导出场景带 BOM，serde_json 会直接报错）后解析
 fn read_json(path: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("读取失败 {}: {}", path.display(), e))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("读取失败 {}: {}", path.display(), e))?;
     let text = text.trim_start_matches('\u{feff}').trim_start();
     if text.is_empty() {
         return Err(format!("配置为空 {}", path.display()));
@@ -119,7 +116,9 @@ fn text_of(v: &Value) -> Option<String> {
 
 /// 宽松非空字符串（去首尾空白）
 fn text_nonempty(v: &Value) -> Option<String> {
-    text_of(v).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    text_of(v)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// 宽松整数：兼容 20、"20"、20.6、true（官方属性检查器会把数字写成字符串）
@@ -221,13 +220,15 @@ fn parse_state(v: &Value, base: &StateDef) -> StateDef {
 }
 
 /// 颜色解析：支持 "#RRGGBB" 与 Qt 的 "#AARRGGBB"
+/// 按字节取值：配置里的颜色值可能含非 ASCII 字符，按字符下标切片会 panic
 pub fn parse_color(text: &str) -> [u8; 3] {
-    let s = text.trim().trim_start_matches('#');
+    let s = text.trim().trim_start_matches('#').as_bytes();
+    // 8 位为 Qt 的 #AARRGGBB，跳过前 2 位透明度
     let hex = if s.len() == 8 { &s[2..] } else { s };
     if hex.len() >= 6 {
-        let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(255);
-        let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(255);
-        let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(255);
+        let r = u8::from_str_radix(&String::from_utf8_lossy(&hex[0..2]), 16).unwrap_or(255);
+        let g = u8::from_str_radix(&String::from_utf8_lossy(&hex[2..4]), 16).unwrap_or(255);
+        let b = u8::from_str_radix(&String::from_utf8_lossy(&hex[4..6]), 16).unwrap_or(255);
         [r, g, b]
     } else {
         [255, 255, 255]
@@ -422,8 +423,17 @@ mod tests {
         assert_eq!(def.action_id, "routine-1");
         assert_eq!(def.children.len(), 2);
         assert_eq!(def.children[0].action_id, "child-1");
-        assert_eq!(def.children[0].settings.get("delay").and_then(|v| v.as_i64()), Some(800));
-        assert_eq!(def.children[1].uuid, "com.hotspot.streamdock.multiactions.delay");
+        assert_eq!(
+            def.children[0]
+                .settings
+                .get("delay")
+                .and_then(|v| v.as_i64()),
+            Some(800)
+        );
+        assert_eq!(
+            def.children[1].uuid,
+            "com.hotspot.streamdock.multiactions.delay"
+        );
     }
 
     /// 官方属性检查器会把 FontSize 写成字符串（真实配置中 "10"/"16"）：必须按数字解读
@@ -555,11 +565,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n4pro_touchbar_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let body =
-            r#"{"Name":"s","Actions":{"touchbar":{"Settings":{"widgetCurrX":"-152"},"Actions":[]}}}"#;
+        let body = r#"{"Name":"s","Actions":{"touchbar":{"Settings":{"widgetCurrX":"-152"},"Actions":[]}}}"#;
         std::fs::write(dir.join("manifest.json"), body).unwrap();
         let scene = load_scene(&dir).unwrap();
         assert_eq!(scene.touchbar_curr_x, -152);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 颜色值含非 ASCII 字符时不得 panic（旧实现按字符下标切片会在此崩溃）
+    #[test]
+    fn 颜色含多字节字符不崩溃() {
+        assert_eq!(parse_color("#一二三"), [255, 255, 255]);
+        assert_eq!(parse_color("#中文"), [255, 255, 255]);
+        assert_eq!(parse_color(""), [255, 255, 255]);
+        // 正常值不受影响
+        assert_eq!(parse_color("#00ff00"), [0, 255, 0]);
+        assert_eq!(parse_color("#FF00FF00"), [0, 255, 0]);
     }
 }

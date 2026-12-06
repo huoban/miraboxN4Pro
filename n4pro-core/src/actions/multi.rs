@@ -36,7 +36,9 @@ fn write_index(key: &str, value: usize) {
 
 /// 等待子动作自身的延时（毫秒）
 fn wait_child_delay(def: &ActionDef, dry_run: bool) {
-    let ms = s_i64(&def.settings, &["delay", "Delay"]).unwrap_or(0).max(0);
+    let ms = s_i64(&def.settings, &["delay", "Delay"])
+        .unwrap_or(0)
+        .max(0);
     if ms == 0 {
         return;
     }
@@ -88,7 +90,9 @@ pub fn routine(def: &ActionDef, dry_run: bool, depth: u8) -> Effect {
     }
 
     let cycle = s_bool(&def.settings, &["enablingCycle"]).unwrap_or(false);
-    let number = s_i64(&def.settings, &["cycleNumber"]).unwrap_or(1).clamp(1, 1000) as usize;
+    let number = s_i64(&def.settings, &["cycleNumber"])
+        .unwrap_or(1)
+        .clamp(1, 1000) as usize;
     let mode = s_i64(&def.settings, &["cycleMode"]).unwrap_or(0);
     let cycle_delay = s_i64(&def.settings, &["cycleDelay"]).unwrap_or(0).max(0);
     // cycleMode=1 视为无限循环（加安全上限，避免场景死循环）
@@ -162,7 +166,7 @@ pub fn toggle(def: &ActionDef, dry_run: bool, depth: u8) -> Effect {
     if n == 1 {
         return run_children(&def.children, dry_run, depth);
     }
-    let half = (n + 1) / 2;
+    let half = n.div_ceil(2);
     let slice = if state == 0 {
         &def.children[..half]
     } else {
