@@ -4,10 +4,15 @@
 // 旋钮另用：mouseEventIndexKnob、mouseButtonIndexKnob、xCoordinateKnob、yCoordinateKnob、amountOfWheelMovementknob
 
 use crate::actions::{s_i64, Trigger};
-use crate::platform::win::{cursor_pos, keybd_event, mouse_button, mouse_move_to, mouse_wheel};
+use crate::platform::win::{
+    cursor_pos, keybd_event, mouse_button, mouse_move_to, mouse_wheel, MODIFIER_DELAY_MS,
+};
 use serde_json::Value;
 use std::thread::sleep;
 use std::time::Duration;
+
+/// 修饰键按下/抬起后的稳定等待时间（毫秒）
+const DELAY_MODIFIER: u64 = MODIFIER_DELAY_MS;
 
 /// 取设置值（多个候选键）
 fn get(settings: &Value, keys: &[&str]) -> Option<i64> {
@@ -15,19 +20,24 @@ fn get(settings: &Value, keys: &[&str]) -> Option<i64> {
 }
 
 /// 按下修饰键：openModifier 位序为 Win/Shift/Ctrl/Alt
+/// 每个修饰键之间留足间隔，否则目标程序采样不到稳定的组合键状态
 fn press_modifiers(mods: i64) {
     unsafe {
         if mods & 1 != 0 {
             keybd_event(0x5B, 0, 0, 0); // Win
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
         if mods & 2 != 0 {
             keybd_event(0x10, 0, 0, 0); // Shift
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
         if mods & 4 != 0 {
             keybd_event(0x11, 0, 0, 0); // Ctrl
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
         if mods & 8 != 0 {
             keybd_event(0x12, 0, 0, 0); // Alt
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
     }
 }
@@ -37,15 +47,19 @@ fn release_modifiers(mods: i64) {
     unsafe {
         if mods & 8 != 0 {
             keybd_event(0x12, 0, 2, 0);
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
         if mods & 4 != 0 {
             keybd_event(0x11, 0, 2, 0);
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
         if mods & 2 != 0 {
             keybd_event(0x10, 0, 2, 0);
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
         if mods & 1 != 0 {
             keybd_event(0x5B, 0, 2, 0);
+            sleep(Duration::from_millis(DELAY_MODIFIER));
         }
     }
 }
@@ -139,6 +153,10 @@ pub fn run(settings: &Value, dry_run: bool, trigger: Trigger) {
     }
 
     press_modifiers(modifiers);
+    // 修饰键全部按下后再留一段稳定时间，避免目标程序采样时修饰键状态尚未生效
+    if modifiers != 0 {
+        sleep(Duration::from_millis(DELAY_MODIFIER));
+    }
     let mb = click_button(button);
     match event {
         0 => {
@@ -183,6 +201,10 @@ pub fn run(settings: &Value, dry_run: bool, trigger: Trigger) {
             mouse_button(mb, false);
         }
         _ => crate::log_warn!("未知鼠标事件类型 {}", event),
+    }
+    // 鼠标动作完成后再留稳定时间，然后才释放修饰键
+    if modifiers != 0 {
+        sleep(Duration::from_millis(DELAY_MODIFIER));
     }
     release_modifiers(modifiers);
     crate::log_info!(

@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "n4pro-core"
-version = "26.1207.1"
+version = "26.1214.5"
 dependencies = [
  "image",
  "serde",

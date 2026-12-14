@@ -8,6 +8,10 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 注入事件序号：每次 SendInput 自增，用于核对一次按键实际注入了几个事件
+static INJECT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub type HANDLE = isize;
 pub type HWND = isize;
@@ -302,6 +306,7 @@ extern "system" {
     pub fn Sleep(ms: u32);
     pub fn GetModuleFileNameW(h: HANDLE, buf: *mut u16, n: u32) -> u32;
     pub fn GetLocalTime(st: *mut SYSTEMTIME);
+    pub fn GetCurrentProcessId() -> u32;
     pub fn CreateEventW(
         attrs: *mut c_void,
         manual: BOOL,
@@ -510,9 +515,41 @@ fn send_key_scan(vk: u16, up: bool) {
         },
     };
     unsafe {
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        // 返回值必须检查：注入失败时按键状态会残留在系统里，
+        // 后续组合键可能因此表现异常（例如被目标程序重复识别）
+        let sent = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        // 逐事件计数：一次按键应只产生 4 个事件（修饰键按下/主键按下/主键抬起/修饰键抬起），
+        // 若日志中出现多于预期的序号，说明注入层存在重复
+        let seq = INJECT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::log_info!(
+            "注入 #{} VK=0x{:02X} 扫描码=0x{:02X} {}，SendInput 返回 {}",
+            seq,
+            vk,
+            scan,
+            if up { "抬起" } else { "按下" },
+            sent
+        );
+        if sent != 1 {
+            crate::log_error!(
+                "按键注入失败：VK=0x{:02X} {}，SendInput 返回 {}",
+                vk,
+                if up { "抬起" } else { "按下" },
+                sent
+            );
+        }
     }
 }
+
+/// 模拟按键时序常量（毫秒）
+/// 实测真实键盘：主键按下→抬起约 127ms，修饰键切换 30~50ms。
+/// 原 15~18ms 间隔过短，部分程序（尤其轮询 GetAsyncKeyState 的游戏/引擎）
+/// 采样不到稳定的组合键状态，可能漏键或重复识别。
+const DELAY_MODIFIER: u64 = 40;
+const DELAY_KEY_HOLD: u64 = 100;
+const DELAY_KEY_RELEASE: u64 = 40;
+
+/// 修饰键按下/抬起之间的间隔（毫秒），供鼠标事件的修饰键注入复用
+pub const MODIFIER_DELAY_MS: u64 = DELAY_MODIFIER;
 
 /// 发送组合键：左右修饰键 + 多个主键（同时按下后逆序释放）
 pub fn send_hotkey(vks: &[u16], mods: Mods) {
@@ -542,25 +579,29 @@ pub fn send_hotkey(vks: &[u16], mods: Mods) {
         modifier_vks.push(VK_RWIN);
     }
 
+    // 修饰键全部按下后留足时间，确保目标程序能采样到完整的修饰键状态
     for vk in &modifier_vks {
         send_key_scan(*vk, false);
-        std::thread::sleep(std::time::Duration::from_millis(18));
+        std::thread::sleep(std::time::Duration::from_millis(DELAY_MODIFIER));
     }
+    // 主键按下并保持，模拟真实按键的停留时间
     for vk in vks {
         if *vk != 0 {
             send_key_scan(*vk, false);
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(DELAY_KEY_HOLD));
         }
     }
+    // 主键逆序抬起
     for vk in vks.iter().rev() {
         if *vk != 0 {
             send_key_scan(*vk, true);
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(DELAY_KEY_RELEASE));
         }
     }
+    // 修饰键逆序抬起
     for vk in modifier_vks.iter().rev() {
         send_key_scan(*vk, true);
-        std::thread::sleep(std::time::Duration::from_millis(18));
+        std::thread::sleep(std::time::Duration::from_millis(DELAY_MODIFIER));
     }
 }
 
@@ -579,11 +620,16 @@ pub fn key_press(vk: u16, ctrl: bool, shift: bool, alt: bool, win: bool) {
 }
 
 /// 直接发送媒体/音量键（按下+抬起）
+/// 必须留足按下→抬起的间隔：原实现两个事件连续发出，目标程序可能完全收不到
 pub fn media_key(vk: u16) {
     unsafe {
         keybd_event(vk as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(DELAY_KEY_HOLD));
+    unsafe {
         keybd_event(vk as u8, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
     }
+    std::thread::sleep(std::time::Duration::from_millis(DELAY_KEY_RELEASE));
 }
 
 /// 绝对坐标移动鼠标（像素）

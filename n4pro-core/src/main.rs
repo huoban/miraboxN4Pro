@@ -45,12 +45,23 @@ fn main() {
     let mode = arg_value(&args, "--mode");
     let profile = arg_value(&args, "--profile").map(PathBuf::from);
     let console = args.iter().any(|a| a == "--console");
+    let log_file = args.iter().any(|a| a == "--log-file");
 
     if console {
         // 调试模式：附加父控制台或新建控制台
         ui::attach_or_alloc_console();
     }
     logging::init(console);
+    // 日志文件仅在显式传 --log-file 时写入：默认运行不落盘，
+    // 需要排查问题时再开启（落盘日志同步写，不受有界队列丢行影响）
+    if log_file {
+        let log_path = exe_dir().join("n4pro-core.log");
+        if logging::set_log_file(&log_path) {
+            log_info!("日志文件：{}", log_path.display());
+        } else {
+            log_warn!("日志文件创建失败：{}", log_path.display());
+        }
+    }
     // 鼠标绝对坐标需要与官方一致的 DPI 感知
     set_dpi_aware();
     // 崩溃信息写入日志，便于定位
@@ -61,7 +72,12 @@ fn main() {
         detach_console();
     }
 
-    log_info!("N4ProCore 启动，版本 {}", env!("CARGO_PKG_VERSION"));
+    // 打印进程号：用于确认是否存在第二个进程同时读取设备并注入同一热键
+    log_info!(
+        "N4ProCore 启动，版本 {}，进程号 {}",
+        env!("CARGO_PKG_VERSION"),
+        unsafe { GetCurrentProcessId() }
+    );
     log_info!("服务版启动参数：n4pro-core.exe -serve（静默后台，无控制台）");
     log_info!("项目地址：https://github.com/huoban/miraboxN4Pro");
     install_ctrl_handler();

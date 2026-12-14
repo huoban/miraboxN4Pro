@@ -4,6 +4,10 @@
 use crate::actions::s_i64;
 use crate::platform::win::{send_hotkey, Mods};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 热键注入序号：每次实际发送组合键都自增，用于核对"执行了几次"
+static SEND_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn flag(entry: &Value, key: &str) -> bool {
     entry.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
@@ -112,7 +116,14 @@ pub fn send_entry(entry: &Value, dry_run: bool) -> bool {
         crate::log_info!("[试运行] 热键 VK={} 修饰：{}", vk_text, mods_text(&mods));
         return true;
     }
-    crate::log_info!("执行热键 VK={} 修饰：{}", vk_text, mods_text(&mods));
+    // 每次注入都带自增序号：两次注入不可能被看成同一条日志，便于核对实际触发次数
+    let seq = SEND_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    crate::log_info!(
+        "执行热键 #{} VK={} 修饰：{}",
+        seq,
+        vk_text,
+        mods_text(&mods)
+    );
     send_hotkey(&vks, mods);
     true
 }

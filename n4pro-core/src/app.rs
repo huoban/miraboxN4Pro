@@ -240,8 +240,9 @@ impl App {
     fn load_current_page(&mut self) {
         // 页面内容变化即递增代次：迟到的动作效果与服务中的旧渲染结果都会被丢弃
         self.page_generation += 1;
-        // 页面已变，清空防抖记录，避免新页面的同名槽位被上一页的记录抑制
-        self.debouncer.clear();
+        // 页面已变，只清空 Control Bar 防抖记录；按键记录保留，
+        // 否则设备重复上报的按下帧会失去抑制，导致同一次按键触发两次动作
+        self.debouncer.clear_bar();
         self.actions.clear();
         self.cache.clear();
         let page_name = self
@@ -321,6 +322,9 @@ impl App {
         };
 
         let input_len = dev.input_len.max(513);
+        // 新会话复位按键边沿状态：断连时若某个键正处于按下状态，
+        // 残留标记会让重连后的首次按下被误判为重复帧而丢失
+        self.key_down = [false; 11];
         // 有界写队列：设备卡顿/断连时不再无界积压，满则丢弃新帧（由写线程快速消费）
         let (write_tx, write_rx) = sync_channel::<WriteMsg>(8);
         let (read_tx, read_rx) = channel::<Vec<u8>>();
@@ -804,9 +808,9 @@ impl App {
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             crate::log_info!(
-                "Control Bar 第 {} 项 {} 秒内已响应（距上次 {} ms），忽略本次点击",
+                "Control Bar 第 {} 项 {} ms 内已响应（距上次 {} ms），忽略本次点击",
                 idx + 1,
-                crate::debounce::DEBOUNCE_WINDOW.as_secs(),
+                crate::debounce::DEBOUNCE_WINDOW.as_millis(),
                 since
             );
             return;
@@ -828,6 +832,9 @@ impl App {
         if index == 0 || index > 10 {
             return;
         }
+        // 记录上一帧状态，用于边沿判定：设备会在一次物理按下后
+        // 延迟 1~2 秒重复上报"按下"帧，必须靠"抬起→按下"边沿去重
+        let was_down = self.key_down[index as usize];
         self.key_down[index as usize] = down;
         // 动作绑定位置与图像渲染位置分开：上排(y1)对应配置 y2，下排(y2)对应配置 y1
         let pos = key_action_pos(index);
@@ -841,6 +848,16 @@ impl App {
             self.refresh_key(index);
         }
         if down {
+            // 未收到抬起帧就再次上报"按下"，属于同一次物理按键的重复帧，
+            // 无论延迟多久都直接忽略，避免动作被连续触发两次
+            if was_down {
+                crate::log_info!(
+                    "按键 {}（图像槽位 {}）未收到抬起帧即重复上报，忽略本次触发",
+                    index,
+                    key_slot(index)
+                );
+                return;
+            }
             if let Some(def) = self.actions.get(&pos).cloned() {
                 // Information 控制器只做展示（官方不下发按键/触摸事件）
                 if def.is_information() {
@@ -859,10 +876,10 @@ impl App {
                         .map(|d| d.as_millis())
                         .unwrap_or(0);
                     crate::log_info!(
-                        "按键 {}（图像槽位 {}）{} 秒内已响应（距上次 {} ms），忽略本次触发",
+                        "按键 {}（图像槽位 {}）{} ms 内已响应（距上次 {} ms），忽略本次触发",
                         index,
                         key_slot(index),
-                        crate::debounce::DEBOUNCE_WINDOW.as_secs(),
+                        crate::debounce::DEBOUNCE_WINDOW.as_millis(),
                         since
                     );
                     return;
@@ -1073,9 +1090,9 @@ impl App {
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             crate::log_info!(
-                "触摸兜底点击：第 {} 项 {} 秒内已响应（距上次 {} ms），忽略",
+                "触摸兜底点击：第 {} 项 {} ms 内已响应（距上次 {} ms），忽略",
                 idx + 1,
-                crate::debounce::DEBOUNCE_WINDOW.as_secs(),
+                crate::debounce::DEBOUNCE_WINDOW.as_millis(),
                 since
             );
             return;

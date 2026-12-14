@@ -2,6 +2,8 @@
 // GUI 模式无控制台；--console 时才输出到控制台
 
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
@@ -10,6 +12,7 @@ const CONSOLE_QUEUE: usize = 256;
 
 static CONSOLE_TX: Mutex<Option<SyncSender<String>>> = Mutex::new(None);
 static UI_TX: Mutex<Option<SyncSender<String>>> = Mutex::new(None);
+static LOG_FILE: Mutex<Option<File>> = Mutex::new(None);
 static HISTORY: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 
 fn history() -> &'static Mutex<VecDeque<String>> {
@@ -39,6 +42,21 @@ pub fn set_ui_sender(tx: SyncSender<String>) {
     }
 }
 
+/// 启用日志文件落盘（追加写 + 互斥保护）
+/// 控制台/窗口通道是有界队列且用 try_send，满时会静默丢行；
+/// 文件写入是同步的，保证"动作执行了却没有日志记录"不再发生
+pub fn set_log_file(path: &std::path::Path) -> bool {
+    match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(file) => {
+            if let Ok(mut guard) = LOG_FILE.lock() {
+                *guard = Some(file);
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// 取当前历史日志（窗口创建时装载）
 pub fn history_snapshot() -> Vec<String> {
     history()
@@ -54,6 +72,12 @@ fn write_line(level: &str, msg: &str) {
         guard.push_back(line.clone());
         while guard.len() > MAX_LINES {
             guard.pop_front();
+        }
+    }
+    // 文件落盘：同步写入，不受有界队列容量影响
+    if let Ok(mut guard) = LOG_FILE.lock() {
+        if let Some(file) = guard.as_mut() {
+            let _ = file.write_all(line.as_bytes());
         }
     }
     if let Ok(guard) = CONSOLE_TX.lock() {

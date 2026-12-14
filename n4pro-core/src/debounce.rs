@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// 防抖时间窗：同一触发源在此期间内的重复触发被忽略
-pub const DEBOUNCE_WINDOW: Duration = Duration::from_secs(2);
+/// 取 2.5 秒：设备在一次物理按键后 0.4~1.9 秒内会重复上报 1~4 帧，
+/// 最晚实测 1869ms，原 2 秒窗口仅余 131ms，抖动时会被误判为新按键而重复执行
+pub const DEBOUNCE_WINDOW: Duration = Duration::from_millis(2500);
 
 /// 触发源标识：区分按键槽位与 Control Bar 条目，避免不同来源互相抑制
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,9 +48,11 @@ impl Debouncer {
         self.last.get(&source).map(|t| t.elapsed())
     }
 
-    /// 清空记录（切场景/切页时调用，避免跨页面残留抑制）
-    pub fn clear(&mut self) {
-        self.last.clear();
+    /// 只清空 Control Bar 记录（切场景/切页时调用，避免跨页面残留抑制）
+    /// 按键记录必须保留：设备会在一次物理按下后重复上报"按下"帧，
+    /// 切页时清空会让这些重复帧失去抑制，导致同一次按键触发两次动作
+    pub fn clear_bar(&mut self) {
+        self.last.retain(|source, _| !matches!(source, Source::Bar(_)));
     }
 }
 
@@ -80,12 +84,15 @@ mod tests {
     }
 
     #[test]
-    fn 清空后重新响应() {
+    fn 清空后重新响应且保留按键记录() {
         let mut d = Debouncer::new();
         assert!(!d.should_ignore(Source::Bar(3)));
         assert!(d.should_ignore(Source::Bar(3)));
-        d.clear();
+        assert!(!d.should_ignore(Source::Key(2)));
+        d.clear_bar();
         assert!(!d.should_ignore(Source::Bar(3)));
+        // 按键记录不被切页清空，重复上报的按下帧仍被抑制
+        assert!(d.should_ignore(Source::Key(2)));
     }
 
     #[test]
